@@ -1,0 +1,6 @@
+{
+  "name": "Cayo Nexus",
+  "description": "Plateforme professionnelle d'agence pour la gestion d'événements et d'invitations numériques.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,344 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-invitation-serif: "Tinos", "Times New Roman", Times, Georgia, serif;
+  --font-invitation-script: "Alex Brush", "Great Vibes", cursive;
+  --font-invitation-flourish: "Fleur De Leah", "Alex Brush", cursive;
+  --font-invitation-sans: "Montserrat", "DM Sans", system-ui, sans-serif;
+  --font-invitation-heading: "Montserrat", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-invitation-guest: "Poppins", "DM Sans", system-ui, sans-serif;
+  --font-invitation-merci: "Lobster", "Alex Brush", cursive;
+  --color-cayo-violet: #6B35C4;
+  --color-cayo-violet-hover: #5828A8;
+  --color-cayo-violet-soft: #F3EEFC;
+  --color-cayo-ink: #111115;
+  --color-cayo-surface: #FFFFFF;
+  --color-cayo-canvas: #F8F7FA;
+  --color-cayo-border: #E6E3EE;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--color-cayo-ink);
+    background-color: var(--color-cayo-canvas);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes cayoInvitationReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.cayo-reveal-ready {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0);
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cayo-reveal-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cayo-reveal-ready,
+  .cayo-reveal-visible {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
+/* ========================================================================== */
+/* PRESTIGE WEDDING — ANIMATIONS & MOTION DESIGN (GPU-ONLY + REDUCED MOTION)  */
+/* ========================================================================== */
+
+@keyframes prestigeKenBurns {
+  0% {
+    transform: scale(1.12) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.04) translate3d(-8px, -6px, 0);
+  }
+}
+
+@keyframes prestigeDustFloat {
+  0% {
+    transform: translate3d(0, 26px, 0);
+  }
+  100% {
+    transform: translate3d(6px, -30px, 0);
+  }
+}
+
+@keyframes prestigeRingHalo {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+@keyframes prestigeSheenSweep {
+  0%, 80% {
+    transform: translate3d(-130%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  84% {
+    opacity: 0.7;
+  }
+  96%, 100% {
+    transform: translate3d(230%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes prestigeScrollBounce {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, 8px, 0);
+  }
+}
+
+@keyframes prestigeDashMarch {
+  to {
+    stroke-dashoffset: -240;
+  }
+}
+
+@keyframes prestigeTwinkle {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.84);
+  }
+}
+
+@keyframes prestigeFlipIn {
+  0% {
+    transform: perspective(260px) rotateX(85deg);
+    opacity: 0.2;
+  }
+  100% {
+    transform: perspective(260px) rotateX(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes prestigeSecondPulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.045);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes prestigeRadarWave {
+  0% {
+    transform: scale(1);
+    opacity: 0.52;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+@keyframes prestigeSwipeArrow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(22px, 0, 0);
+  }
+}
+
+@keyframes prestigeSwipeBounceTwice {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.9;
+  }
+  25%, 75% {
+    transform: translate3d(18px, 0, 0);
+    opacity: 1;
+  }
+  50% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.95;
+  }
+}
+
+@keyframes prestigeRippleExpand {
+  0% {
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0.42;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes prestigeConfettiBurst {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--cx, 0px), var(--cy, 90px), 0) rotate(var(--cr, 280deg)) scale(0.7);
+    opacity: 0;
+  }
+}
+
+@keyframes prestigeCounterBump {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.4);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes prestigeShakeX {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  25% {
+    transform: translate3d(-4px, 0, 0);
+  }
+  50% {
+    transform: translate3d(4px, 0, 0);
+  }
+  75% {
+    transform: translate3d(-3px, 0, 0);
+  }
+}
+
+@keyframes prestigeQrScanIntro {
+  0% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.95;
+  }
+  92% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(0, 196px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes prestigeQrScanSweep {
+  0%, 78% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+  }
+  82% {
+    opacity: 0.38;
+  }
+  97% {
+    transform: translate3d(0, 196px, 0);
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(0, 196px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes prestigeHourglassTurn {
+  0%, 58% {
+    transform: rotate(0deg);
+  }
+  95%, 100% {
+    transform: rotate(180deg);
+  }
+}
+
+@keyframes prestigeBookBreath {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes prestigeClockHandSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes prestigeSheetIn {
+  0% {
+    transform: translate3d(0, 100%, 0);
+    opacity: 0.4;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.prestige-paused *,
+.prestige-paused *::before,
+.prestige-paused *::after {
+  animation-play-state: paused !important;
+}
+
+.prestige-offscreen {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prestige-wedding-root *,
+  .prestige-wedding-root *::before,
+  .prestige-wedding-root *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+  .prestige-ambient-only {
+    display: none !important;
+  }
+}

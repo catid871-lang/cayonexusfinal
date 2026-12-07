@@ -1,0 +1,80 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "env": {
+    "VITE_SUPABASE_URL": "https://hpmbyojbdhcfiohboafe.supabase.co",
+    "VITE_SUPABASE_ANON_KEY": "sb_publishable_p3N4vnyGANHkUzWoWiIYZg_2ziwiCLj"
+  },
+  "build": {
+    "env": {
+      "VITE_SUPABASE_URL": "https://hpmbyojbdhcfiohboafe.supabase.co",
+      "VITE_SUPABASE_ANON_KEY": "sb_publishable_p3N4vnyGANHkUzWoWiIYZg_2ziwiCLj"
+    }
+  },
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "dist/index.html"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/i/:token",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|whatsapp|facebookexternalhit|FacebookExternalHit|Facebot|facebookcatalog|Meta-ExternalAgent|Meta-ExternalFetcher|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Applebot|Pinterest|Snapchat|Signal|Viber|Line|Instagram).*"
+        }
+      ],
+      "destination": "/api/og?token=:token"
+    },
+    {
+      "source": "/i/:token",
+      "destination": "/api/index?token=:token"
+    },
+    {
+      "source": "/invite/:token",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|whatsapp|facebookexternalhit|FacebookExternalHit|Facebot|facebookcatalog|Meta-ExternalAgent|Meta-ExternalFetcher|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Applebot|Pinterest|Snapchat|Signal|Viber|Line|Instagram).*"
+        }
+      ],
+      "destination": "/api/og?token=:token"
+    },
+    {
+      "source": "/invite/:token",
+      "destination": "/api/index?token=:token"
+    },
+    {
+      "source": "/invitation/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|whatsapp|facebookexternalhit|FacebookExternalHit|Facebot|facebookcatalog|Meta-ExternalAgent|Meta-ExternalFetcher|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Applebot|Pinterest|Snapchat|Signal|Viber|Line|Instagram).*"
+        }
+      ],
+      "destination": "/api/og?slug=:slug"
+    },
+    {
+      "source": "/invitation/:slug",
+      "destination": "/api/index?slug=:slug"
+    },
+    {
+      "source": "/api/og",
+      "destination": "/api/og"
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}

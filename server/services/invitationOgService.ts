@@ -1,0 +1,1055 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { Request } from 'express';
+import { loadSupabaseServerConfig } from '../config/supabaseServer.ts';
+
+const PUBLIC_TOKEN_RE = /^[a-zA-Z0-9_-]{12,128}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SLUG_OR_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
+const CACHE_VERSION_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const COVER_STORAGE_PATH_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/cover\/[a-zA-Z0-9_.-]{8,128}\.(jpg|jpeg|png|webp|gif)$/i;
+const HOST_HEADER_RE = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/;
+
+export const EVENT_MEDIA_BUCKET = 'event-media';
+export const EVENT_COVERS_PUBLIC_BUCKET = 'event-covers';
+export const DEFAULT_EVENT_COVER_OG_PATH = '/default-event-cover.jpg';
+export const DEFAULT_EVENT_COVER_OG_WIDTH = 1200;
+export const DEFAULT_EVENT_COVER_OG_HEIGHT = 630;
+export const MIN_WHATSAPP_OG_WIDTH = 1200;
+export const MIN_WHATSAPP_OG_HEIGHT = 630;
+
+const APP_LOGO_PATH_RE = /\/(?:icon\.svg|apple-touch-icon\.png|pwa-\d+x\d+\.png|pwa-maskable-\d+x\d+\.png)(?:$|\?)/i;
+const SOCIAL_CRAWLER_UA_RE =
+  /WhatsApp|facebookexternalhit|Facebot|facebookcatalog|Meta-ExternalAgent|Meta-ExternalFetcher|Twitterbot|TelegramBot|Slackbot|Discordbot|LinkedInBot|Applebot|Pinterest|Snapchat|Signal|Viber|Line|Instagram/i;
+
+export function isSocialCrawlerUserAgent(userAgent?: string): boolean {
+  return Boolean(userAgent && SOCIAL_CRAWLER_UA_RE.test(userAgent));
+}
+
+export function inferImageMimeType(url: string): string {
+  try {
+    const pathname = new URL(url, 'https://example.com').pathname.toLowerCase();
+    if (pathname.endsWith('.png')) return 'image/png';
+    if (pathname.endsWith('.webp')) return 'image/webp';
+    if (pathname.endsWith('.gif')) return 'image/gif';
+  } catch {
+    // Repli par défaut sur image/jpeg
+  }
+  return 'image/jpeg';
+}
+
+export interface InvitationOgMetadata {
+  title: string;
+  description: string;
+  imageUrl: string;
+  imageWidth: number;
+  imageHeight: number;
+  imageAlt: string;
+  pageUrl: string;
+  redirectUrl: string;
+  siteName: string;
+}
+
+export function isValidPublicTokenFormat(token: string): boolean {
+  return PUBLIC_TOKEN_RE.test(token.trim());
+}
+
+export function isValidInvitationOrEventLookupId(rawId: string): boolean {
+  const clean = rawId.trim();
+  return PUBLIC_TOKEN_RE.test(clean) || UUID_RE.test(clean) || SLUG_OR_ID_RE.test(clean);
+}
+
+export function sanitizeCacheVersionParam(rawVersion: unknown): string {
+  if (typeof rawVersion !== 'string') return '';
+  const clean = rawVersion.trim();
+  return CACHE_VERSION_RE.test(clean) ? clean : '';
+}
+
+export function escapeHtmlText(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function rewriteDevPreviewOrigin(rawOrigin: string): string {
+  const clean = rawOrigin.trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    if (parsed.hostname.startsWith('ais-dev-')) {
+      return `${parsed.protocol}//${parsed.host.replace(/^ais-dev-/, 'ais-pre-')}`;
+    }
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return clean;
+  }
+}
+
+export function resolvePublicOrigin(req: Request): string {
+  const configuredAppUrl = (process.env.APP_URL ?? '').trim();
+  if (configuredAppUrl) {
+    try {
+      const parsed = new URL(configuredAppUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return rewriteDevPreviewOrigin(`${parsed.protocol}//${parsed.host}`);
+      }
+    } catch {
+      // Ignore malformed APP_URL and fall back to request headers.
+    }
+  }
+
+  const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const proto = forwardedProto === 'https' || forwardedProto === 'http'
+    ? forwardedProto
+    : req.protocol === 'https'
+      ? 'https'
+      : 'http';
+
+  const forwardedHost = String(req.headers['x-forwarded-host'] ?? '')
+    .split(',')[0]
+    .trim();
+  const rawHost = forwardedHost || String(req.get('host') ?? '').trim();
+  if (rawHost && HOST_HEADER_RE.test(rawHost)) {
+    return rewriteDevPreviewOrigin(`${proto}://${rawHost}`);
+  }
+
+  return 'http://localhost:3000';
+}
+
+function appendVersionQueryIfPublicUrl(rawUrl: string, version: string): string {
+  const cleanVersion = sanitizeCacheVersionParam(version);
+  if (!cleanVersion || !rawUrl) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    // Ne jamais modifier une URL signée Supabase (?token=...) pour ne pas invalider sa signature JWT.
+    if (parsed.pathname.includes('/storage/v1/object/sign/') || parsed.searchParams.has('token')) {
+      return rawUrl;
+    }
+    if (!parsed.searchParams.has('v')) {
+      parsed.searchParams.set('v', cleanVersion);
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+function appendVersionToPageUrl(baseUrl: string, versionParam?: string): string {
+  const cleanVersion = sanitizeCacheVersionParam(versionParam);
+  if (!cleanVersion) return baseUrl;
+  const separator = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${separator}v=${encodeURIComponent(cleanVersion)}`;
+}
+
+function sanitizeLegacyCloudinaryOgUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('https://res.cloudinary.com/')) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'res.cloudinary.com') {
+      return '';
+    }
+    const marker = '/image/upload/';
+    if (trimmed.includes(marker)) {
+      const idx = trimmed.indexOf(marker);
+      const prefix = trimmed.slice(0, idx + marker.length);
+      const suffix = trimmed.slice(idx + marker.length);
+      if (!suffix.includes('f_auto') || !suffix.includes('q_auto')) {
+        return `${prefix}f_auto,q_auto,w_1200,h_630,c_fill,g_auto/${suffix}`;
+      }
+    }
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
+function isValidSupabaseCoverSignedUrl(
+  rawUrl: unknown,
+  coverPath: string,
+  supabaseBaseUrl: string,
+): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('https://')) return false;
+  try {
+    const candidate = new URL(trimmed);
+    const supa = new URL(supabaseBaseUrl);
+    if (candidate.protocol !== 'https:' || candidate.hostname !== supa.hostname) {
+      return false;
+    }
+    if (coverPath) {
+      const expectedPrefix = `/storage/v1/object/sign/${EVENT_MEDIA_BUCKET}/${coverPath}`;
+      if (candidate.pathname.startsWith(expectedPrefix)) {
+        return true;
+      }
+    }
+    return candidate.pathname.startsWith('/storage/v1/object/');
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedDirectCoverUrl(rawUrl: unknown, supabaseBaseUrl?: string): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('https://')) return false;
+  if (APP_LOGO_PATH_RE.test(trimmed)) return false;
+
+  try {
+    const candidate = new URL(trimmed);
+    if (candidate.protocol !== 'https:') return false;
+
+    if (candidate.hostname.toLowerCase() === 'res.cloudinary.com') {
+      return true;
+    }
+
+    const isSupabaseStoragePath =
+      candidate.pathname.startsWith('/storage/v1/object/') ||
+      candidate.pathname.startsWith('/storage/v1/render/image/');
+
+    if (supabaseBaseUrl) {
+      const supa = new URL(supabaseBaseUrl);
+      if (
+        candidate.hostname.toLowerCase() === supa.hostname.toLowerCase() &&
+        isSupabaseStoragePath
+      ) {
+        return true;
+      }
+    } else if (
+      candidate.hostname.toLowerCase().endsWith('.supabase.co') &&
+      isSupabaseStoragePath
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
+
+export function resolveDefaultCoverOgUrl(origin: string, versionParam?: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const baseUrl = `${cleanOrigin}${DEFAULT_EVENT_COVER_OG_PATH}`;
+  return appendVersionToPageUrl(baseUrl, versionParam);
+}
+
+function extractCoverCacheVersion(
+  ev: Record<string, unknown>,
+  invCfg: Record<string, unknown>,
+  explicitVersion?: string,
+): string {
+  const candidates = [
+    explicitVersion,
+    invCfg.coverVersion,
+    ev.cover_version,
+    ev.updated_at,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      const normalized = cand
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 32);
+      if (normalized) return normalized;
+    }
+  }
+  return '';
+}
+
+async function resolveCoverOgImageInfo(input: {
+  rawCoverUrl?: unknown;
+  rawCoverPath?: unknown;
+  precomputedCoverOgSignedUrl?: unknown;
+  coverVersion?: string;
+  eventId: string;
+  origin: string;
+}): Promise<{ url: string; width: number; height: number; isDefault: boolean }> {
+  const {
+    rawCoverUrl,
+    rawCoverPath,
+    precomputedCoverOgSignedUrl,
+    coverVersion = '',
+    eventId,
+    origin,
+  } = input;
+  const supaConfig = loadSupabaseServerConfig();
+
+  const directCoverUrl = typeof rawCoverUrl === 'string' ? rawCoverUrl.trim() : '';
+  if (isAllowedDirectCoverUrl(directCoverUrl, supaConfig?.url)) {
+    const optimizedCloudinary = sanitizeLegacyCloudinaryOgUrl(directCoverUrl);
+    const resolved = appendVersionQueryIfPublicUrl(
+      optimizedCloudinary || directCoverUrl,
+      coverVersion,
+    );
+    return {
+      url: resolved,
+      width: MIN_WHATSAPP_OG_WIDTH,
+      height: MIN_WHATSAPP_OG_HEIGHT,
+      isDefault: false,
+    };
+  }
+
+  if (isAllowedDirectCoverUrl(precomputedCoverOgSignedUrl, supaConfig?.url)) {
+    const resolved = appendVersionQueryIfPublicUrl(
+      String(precomputedCoverOgSignedUrl).trim(),
+      coverVersion,
+    );
+    return {
+      url: resolved,
+      width: MIN_WHATSAPP_OG_WIDTH,
+      height: MIN_WHATSAPP_OG_HEIGHT,
+      isDefault: false,
+    };
+  }
+
+  const rawCover =
+    typeof rawCoverPath === 'string' && rawCoverPath.trim()
+      ? rawCoverPath.trim()
+      : COVER_STORAGE_PATH_RE.test(directCoverUrl)
+        ? directCoverUrl
+        : '';
+  if (rawCover) {
+    const cloudinaryUrl = sanitizeLegacyCloudinaryOgUrl(rawCover);
+    if (cloudinaryUrl) {
+      return {
+        url: appendVersionQueryIfPublicUrl(cloudinaryUrl, coverVersion),
+        width: MIN_WHATSAPP_OG_WIDTH,
+        height: MIN_WHATSAPP_OG_HEIGHT,
+        isDefault: false,
+      };
+    }
+
+    const coverMatch = rawCover.match(COVER_STORAGE_PATH_RE);
+    if (
+      coverMatch &&
+      (!UUID_RE.test(eventId) || coverMatch[1].toLowerCase() === eventId.toLowerCase()) &&
+      supaConfig
+    ) {
+      const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+      const serverKey = serviceKey || supaConfig.publishableKey;
+      const signedTtlSeconds = serviceKey ? 60 * 60 * 24 * 7 : 3600;
+      try {
+        const supabaseClient = createClient(supaConfig.url, serverKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+        const { data, error } = await supabaseClient.storage
+          .from(EVENT_MEDIA_BUCKET)
+          .createSignedUrl(rawCover, signedTtlSeconds);
+        if (
+          !error &&
+          data?.signedUrl &&
+          isValidSupabaseCoverSignedUrl(data.signedUrl, rawCover, supaConfig.url)
+        ) {
+          return {
+            url: data.signedUrl,
+            width: MIN_WHATSAPP_OG_WIDTH,
+            height: MIN_WHATSAPP_OG_HEIGHT,
+            isDefault: false,
+          };
+        }
+      } catch {
+        // Repli sur l'URL pré-calculée ou l'image par défaut.
+      }
+    }
+  }
+
+  return {
+    url: resolveDefaultCoverOgUrl(origin, coverVersion),
+    width: DEFAULT_EVENT_COVER_OG_WIDTH,
+    height: DEFAULT_EVENT_COVER_OG_HEIGHT,
+    isDefault: true,
+  };
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function formatFrenchDateShort(rawStartsAt: unknown): string {
+  if (typeof rawStartsAt !== 'string' || !rawStartsAt.trim()) return '';
+  const d = new Date(rawStartsAt);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat('fr-FR', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(d);
+  } catch {
+    return '';
+  }
+}
+
+async function fetchEventRowForOg(
+  supabaseClient: SupabaseClient,
+  eventIdOrSlug: string,
+): Promise<Record<string, unknown> | null> {
+  const cleanRef = eventIdOrSlug.trim();
+  const isUuid = UUID_RE.test(cleanRef);
+
+  const selectFull =
+    'id, name, event_type, starts_at, venue_name, cover_image_url, cover_image_path, invitation_config, updated_at, public_slug';
+  const selectFallback =
+    'id, name, event_type, starts_at, venue_name, cover_image_path, invitation_config, updated_at, public_slug';
+
+  const queryColumn = isUuid ? 'id' : 'public_slug';
+  const withUrlRes = await supabaseClient
+    .from('events')
+    .select(selectFull)
+    .eq(queryColumn, cleanRef)
+    .maybeSingle();
+
+  if (!withUrlRes.error && withUrlRes.data) {
+    return withUrlRes.data as Record<string, unknown>;
+  }
+
+  const errCode = String(withUrlRes.error?.code ?? '');
+  const errMsg = String(withUrlRes.error?.message ?? '').toLowerCase();
+  if (errCode === '42703' || errCode === 'PGRST204' || errMsg.includes('cover_image_url')) {
+    const fallbackRes = await supabaseClient
+      .from('events')
+      .select(selectFallback)
+      .eq(queryColumn, cleanRef)
+      .maybeSingle();
+    if (!fallbackRes.error && fallbackRes.data) {
+      return fallbackRes.data as Record<string, unknown>;
+    }
+  }
+
+  if (isUuid) {
+    const rpcRes = await supabaseClient.rpc('get_public_invitation_og', {
+      p_token: null,
+      p_event_id: cleanRef,
+    });
+    if (!rpcRes.error && isPlainRecord(rpcRes.data) && isPlainRecord(rpcRes.data.event)) {
+      return rpcRes.data.event;
+    }
+  } else if (SLUG_OR_ID_RE.test(cleanRef)) {
+    const slugRpcRes = await supabaseClient.rpc('get_public_invitation_by_slug', {
+      p_slug: cleanRef,
+    });
+    if (
+      !slugRpcRes.error &&
+      isPlainRecord(slugRpcRes.data) &&
+      isPlainRecord(slugRpcRes.data.event)
+    ) {
+      return slugRpcRes.data.event;
+    }
+  }
+
+  return null;
+}
+
+export function normalizeRpcInvitationBundle(
+  rawData: unknown,
+): { ev: Record<string, unknown>; inv: Record<string, unknown> | null } | null {
+  const payload = Array.isArray(rawData) ? rawData[0] : rawData;
+  if (!isPlainRecord(payload)) return null;
+
+  // Format 1: { event: {...}, invitation: {...} } (get_public_invitation_og)
+  if (isPlainRecord(payload.event)) {
+    return {
+      ev: payload.event,
+      inv: isPlainRecord(payload.invitation) ? payload.invitation : null,
+    };
+  }
+
+  // Format 2: { event_snapshot: {...}, ... } ou { invitation: {...}, event_snapshot: {...} }
+  if (isPlainRecord(payload.event_snapshot) || isPlainRecord(payload.eventSnapshot)) {
+    const snap = isPlainRecord(payload.event_snapshot)
+      ? payload.event_snapshot
+      : (payload.eventSnapshot as Record<string, unknown>);
+    const evObj: Record<string, unknown> = {
+      id: payload.event_id ?? payload.eventId ?? snap.id ?? '',
+      name: snap.title ?? snap.name ?? payload.event_name ?? '',
+      event_type: snap.eventType ?? snap.event_type ?? 'WEDDING',
+      starts_at: snap.eventDate ?? snap.starts_at ?? payload.starts_at ?? null,
+      venue_name: snap.venueName ?? snap.venue_name ?? snap.receptionVenue ?? '',
+      cover_image_url:
+        payload.cover_image_url ??
+        snap.coverImageUrl ??
+        snap.cover_image_url ??
+        snap.coverOgSignedUrl ??
+        null,
+      cover_image_path:
+        payload.cover_image_path ?? snap.coverPhoto ?? snap.cover_image_path ?? null,
+      updated_at: payload.updated_at ?? snap.updated_at ?? null,
+      invitation_config: {
+        coupleNames: snap.coupleNames ?? snap.title ?? '',
+        eventDateLabel: snap.eventDateLabel ?? '',
+        venueCity: snap.venueCity ?? '',
+        coverOgSignedUrl: snap.coverOgSignedUrl ?? '',
+        coverVersion: snap.coverVersion ?? '',
+      },
+    };
+    const invObj = isPlainRecord(payload.invitation) ? payload.invitation : payload;
+    return { ev: evObj, inv: invObj };
+  }
+
+  // Format 3: ligne plate renvoyée par get_public_invitation_by_token(p_token)
+  const hasEventOrGuestHints =
+    typeof payload.event_id === 'string' ||
+    typeof payload.event_name === 'string' ||
+    typeof payload.couple_names === 'string' ||
+    typeof payload.guest_name === 'string' ||
+    typeof payload.cover_image_url === 'string' ||
+    typeof payload.cover_image_path === 'string' ||
+    isPlainRecord(payload.invitation_config);
+
+  if (!hasEventOrGuestHints) return null;
+
+  const invCfg = isPlainRecord(payload.invitation_config)
+    ? payload.invitation_config
+    : {
+        coupleNames: payload.couple_names ?? payload.event_name ?? payload.title ?? '',
+        eventDateLabel: payload.event_date_label ?? '',
+        venueCity: payload.venue_city ?? '',
+        coverOgSignedUrl: payload.cover_og_signed_url ?? '',
+        coverVersion: payload.cover_version ?? '',
+      };
+
+  const evObj: Record<string, unknown> = {
+    id: payload.event_id ?? '',
+    name: payload.event_name ?? payload.title ?? payload.name ?? '',
+    event_type: payload.event_type ?? 'WEDDING',
+    starts_at: payload.starts_at ?? payload.event_date ?? null,
+    venue_name: payload.venue_name ?? '',
+    cover_image_url: payload.cover_image_url ?? null,
+    cover_image_path: payload.cover_image_path ?? null,
+    updated_at: payload.event_updated_at ?? payload.updated_at ?? null,
+    invitation_config: invCfg,
+  };
+
+  const invObj: Record<string, unknown> = {
+    id: payload.invitation_id ?? payload.id ?? '',
+    event_id: payload.event_id ?? '',
+    public_token: payload.public_token ?? '',
+    guest_name: payload.guest_name ?? payload.guest_display_name ?? '',
+    max_entries: payload.max_entries ?? 1,
+    status: payload.status ?? 'active',
+    seating_table_id: payload.seating_table_id ?? null,
+    table_name: payload.table_name ?? '',
+    metadata: isPlainRecord(payload.metadata) ? payload.metadata : {},
+  };
+
+  return { ev: evObj, inv: invObj };
+}
+
+async function fetchInvitationBundleViaRpc(
+  supabaseClient: SupabaseClient,
+  tokenOrId: string,
+): Promise<{ ev: Record<string, unknown>; inv: Record<string, unknown> | null } | null> {
+  const ogRpcRes = await supabaseClient.rpc('get_public_invitation_og', {
+    p_token: tokenOrId,
+    p_event_id: null,
+  });
+  if (!ogRpcRes.error && ogRpcRes.data) {
+    const normalized = normalizeRpcInvitationBundle(ogRpcRes.data);
+    if (normalized) return normalized;
+  }
+
+  // Fallback sur le RPC historique déployé dans Supabase: get_public_invitation_by_token(p_token)
+  const legacyRpcRes = await supabaseClient.rpc('get_public_invitation_by_token', {
+    p_token: tokenOrId,
+  });
+  if (!legacyRpcRes.error && legacyRpcRes.data) {
+    const normalized = normalizeRpcInvitationBundle(legacyRpcRes.data);
+    if (normalized) {
+      const evId = String(normalized.ev.id ?? '').trim();
+      const hasCoverData =
+        Boolean(normalized.ev.cover_image_url) || Boolean(normalized.ev.cover_image_path);
+      if (evId && !hasCoverData) {
+        const enrichedEv = await fetchEventRowForOg(supabaseClient, evId).catch(() => null);
+        if (enrichedEv) {
+          normalized.ev = enrichedEv;
+        }
+      }
+      return normalized;
+    }
+  }
+
+  // Fallback sur le RPC dédié aux slugs (/invitation/:slug)
+  const slugRpcRes = await supabaseClient.rpc('get_public_invitation_by_slug', {
+    p_slug: tokenOrId,
+  });
+  if (!slugRpcRes.error && slugRpcRes.data) {
+    const normalized = normalizeRpcInvitationBundle(slugRpcRes.data);
+    if (normalized) return normalized;
+  }
+
+  return null;
+}
+
+export function buildEventDescriptionText(
+  ev: Record<string, unknown>,
+  invCfg: Record<string, unknown>,
+  guestSuffix?: string,
+): string {
+  const eventTitle = String(ev.name ?? '').trim() || 'notre événement';
+  const coupleNames = String(invCfg.coupleNames ?? '').trim() || eventTitle;
+  const rawType = String(ev.event_type ?? '').toUpperCase();
+  const inviteLead =
+    rawType === 'WEDDING'
+      ? `${coupleNames} vous invitent à célébrer leur union`
+      : `${coupleNames} vous invitent à partager ${eventTitle}`;
+
+  const dateLabel =
+    String(invCfg.eventDateLabel ?? '')
+      .trim()
+      .replace(/^le\s+/i, '') || formatFrenchDateShort(ev.starts_at);
+  const venueCity = String(invCfg.venueCity ?? '').trim();
+  const venueName = String(ev.venue_name ?? '').trim();
+  const place = venueCity || venueName;
+
+  const details = dateLabel && place ? `${dateLabel} - ${place}` : dateLabel || place;
+  const parts = [inviteLead, details, guestSuffix].filter(Boolean);
+  return parts.join(' · ').slice(0, 220);
+}
+
+export function buildEventOgTitle(ev: Record<string, unknown>, invCfg: Record<string, unknown>): string {
+  const eventTitle = String(ev.name ?? '').trim() || 'Invitation Personnelle';
+  const coupleNames = String(invCfg.coupleNames ?? '').trim() || eventTitle;
+  const rawType = String(ev.event_type ?? '').toUpperCase();
+  if (rawType === 'WEDDING') {
+    if (/^invitation de mariage/i.test(coupleNames)) {
+      return coupleNames.slice(0, 140);
+    }
+    return `Invitation de mariage – ${coupleNames}`.slice(0, 140);
+  }
+  if (/^invitation\b/i.test(eventTitle)) {
+    return eventTitle.slice(0, 140);
+  }
+  return `Invitation – ${eventTitle}`.slice(0, 140);
+}
+
+export async function buildEventOgMetadataByEventId(
+  eventIdOrSlug: string,
+  origin: string,
+  options?: { invitationIdOrToken?: string; versionParam?: string },
+): Promise<InvitationOgMetadata | null> {
+  const cleanEventId = eventIdOrSlug.trim();
+  if (!UUID_RE.test(cleanEventId) && !SLUG_OR_ID_RE.test(cleanEventId)) return null;
+
+  const supaConfig = loadSupabaseServerConfig();
+  if (!supaConfig) return null;
+
+  const apiKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim() || supaConfig.publishableKey;
+  const supabaseClient = createClient(supaConfig.url, apiKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const cleanInviteRef = options?.invitationIdOrToken?.trim() ?? '';
+
+  try {
+    const ev = await fetchEventRowForOg(supabaseClient, cleanEventId);
+    if (!ev) return null;
+
+    const resolvedEventId = String(ev.id ?? cleanEventId);
+    const invCfg = isPlainRecord(ev.invitation_config) ? ev.invitation_config : {};
+    const coupleNames = String(invCfg.coupleNames ?? ev.name ?? '').trim() || 'Invitation Personnelle';
+    const ogTitle = buildEventOgTitle(ev, invCfg);
+    const coverVersion = extractCoverCacheVersion(ev, invCfg, options?.versionParam);
+
+    const imageInfo = await resolveCoverOgImageInfo({
+      rawCoverUrl: ev.cover_image_url,
+      rawCoverPath: ev.cover_image_path,
+      precomputedCoverOgSignedUrl: invCfg.coverOgSignedUrl,
+      coverVersion,
+      eventId: resolvedEventId,
+      origin: cleanOrigin,
+    });
+
+    const resolvedSlug = String(ev.public_slug ?? (!isValidPublicTokenFormat(cleanEventId) && !UUID_RE.test(cleanEventId) ? cleanEventId : '')).trim();
+    const baseTargetUrl =
+      cleanInviteRef && isValidPublicTokenFormat(cleanInviteRef)
+        ? `${cleanOrigin}/i/${encodeURIComponent(cleanInviteRef)}`
+        : resolvedSlug
+          ? `${cleanOrigin}/invitation/${encodeURIComponent(resolvedSlug)}`
+          : cleanInviteRef && isValidInvitationOrEventLookupId(cleanInviteRef)
+            ? `${cleanOrigin}/i/${encodeURIComponent(cleanInviteRef)}`
+            : `${cleanOrigin}/`;
+    const targetUrl = appendVersionToPageUrl(baseTargetUrl, options?.versionParam || coverVersion);
+
+    return {
+      title: ogTitle,
+      description: buildEventDescriptionText(ev, invCfg),
+      imageUrl: imageInfo.url,
+      imageWidth: imageInfo.width,
+      imageHeight: imageInfo.height,
+      imageAlt: `Photo de couverture — ${coupleNames}`.slice(0, 120),
+      pageUrl: targetUrl,
+      redirectUrl: targetUrl,
+      siteName: 'Maison des Invitations · Cayo Nexus',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function buildInvitationOgMetadata(
+  publicTokenOrId: string,
+  origin: string,
+  options?: { versionParam?: string },
+): Promise<InvitationOgMetadata | null> {
+  const cleanRef = publicTokenOrId.trim();
+  if (!isValidInvitationOrEventLookupId(cleanRef)) return null;
+
+  const supaConfig = loadSupabaseServerConfig();
+  if (!supaConfig) {
+    return null;
+  }
+
+  const apiKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim() || supaConfig.publishableKey;
+  const supabaseClient = createClient(supaConfig.url, apiKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const cleanOrigin = origin.replace(/\/+$/, '');
+
+  try {
+    let query = supabaseClient
+      .from('invitations')
+      .select('id, event_id, public_token, guest_name, max_entries, status, seating_table_id, metadata');
+
+    if (UUID_RE.test(cleanRef) && !PUBLIC_TOKEN_RE.test(cleanRef)) {
+      query = query.eq('id', cleanRef);
+    } else if (UUID_RE.test(cleanRef)) {
+      query = query.or(`public_token.ilike.${cleanRef},id.eq.${cleanRef}`);
+    } else {
+      query = query.or(`public_token.ilike.${cleanRef},short_code.ilike.${cleanRef}`);
+    }
+
+    const { data: invRow, error: invErr } = await query.maybeSingle();
+
+    let row: Record<string, unknown> | null = invRow ? (invRow as Record<string, unknown>) : null;
+    let ev: Record<string, unknown> | null = null;
+    let rpcTableName = '';
+
+    if (invErr || !row) {
+      const rpcBundle = await fetchInvitationBundleViaRpc(supabaseClient, cleanRef);
+      if (rpcBundle) {
+        ev = rpcBundle.ev;
+        if (rpcBundle.inv) {
+          row = rpcBundle.inv;
+          rpcTableName =
+            typeof rpcBundle.inv.table_name === 'string' ? rpcBundle.inv.table_name.trim() : '';
+        }
+      } else if (UUID_RE.test(cleanRef) || SLUG_OR_ID_RE.test(cleanRef)) {
+        return await buildEventOgMetadataByEventId(cleanRef, cleanOrigin, {
+          versionParam: options?.versionParam,
+        });
+      } else {
+        return null;
+      }
+    }
+
+    if (!row && ev) {
+      const evId = String(ev.id ?? cleanRef);
+      const invCfg = isPlainRecord(ev.invitation_config) ? ev.invitation_config : {};
+      const coupleNames = String(invCfg.coupleNames ?? ev.name ?? '').trim() || 'Invitation Personnelle';
+      const coverVersion = extractCoverCacheVersion(ev, invCfg, options?.versionParam);
+      const imageInfo = await resolveCoverOgImageInfo({
+        rawCoverUrl: ev.cover_image_url,
+        rawCoverPath: ev.cover_image_path,
+        precomputedCoverOgSignedUrl: invCfg.coverOgSignedUrl,
+        coverVersion,
+        eventId: evId,
+        origin: cleanOrigin,
+      });
+      const resolvedSlug = String(ev.public_slug ?? cleanRef).trim();
+      const targetPath = resolvedSlug
+        ? `${cleanOrigin}/invitation/${encodeURIComponent(resolvedSlug)}`
+        : `${cleanOrigin}/`;
+      const fallbackUrl = appendVersionToPageUrl(
+        targetPath,
+        options?.versionParam || coverVersion,
+      );
+      return {
+        title: buildEventOgTitle(ev, invCfg),
+        description: buildEventDescriptionText(ev, invCfg),
+        imageUrl: imageInfo.url,
+        imageWidth: imageInfo.width,
+        imageHeight: imageInfo.height,
+        imageAlt: `Photo de couverture — ${coupleNames}`.slice(0, 120),
+        pageUrl: fallbackUrl,
+        redirectUrl: fallbackUrl,
+        siteName: 'Maison des Invitations · Cayo Nexus',
+      };
+    }
+
+    if (!row) return null;
+
+    const resolvedToken = String(row.public_token ?? '').trim() || cleanRef;
+    const status = String(row.status ?? 'active');
+    const siteName = 'Maison des Invitations · Cayo Nexus';
+
+    if (status === 'revoked') {
+      const revokedUrl = appendVersionToPageUrl(
+        `${cleanOrigin}/i/${encodeURIComponent(resolvedToken)}`,
+        options?.versionParam,
+      );
+      return {
+        title: 'Invitation indisponible — Cayo Nexus',
+        description: 'Cette invitation a été désactivée par l’agence organisatrice.',
+        imageUrl: resolveDefaultCoverOgUrl(cleanOrigin, options?.versionParam),
+        imageWidth: DEFAULT_EVENT_COVER_OG_WIDTH,
+        imageHeight: DEFAULT_EVENT_COVER_OG_HEIGHT,
+        imageAlt: 'Invitation indisponible',
+        pageUrl: revokedUrl,
+        redirectUrl: revokedUrl,
+        siteName,
+      };
+    }
+
+    const eventId = String(row.event_id ?? ev?.id ?? '');
+    if (!eventId && !ev) return null;
+
+    const invMeta = isPlainRecord(row.metadata) ? row.metadata : {};
+    const seatingTableId = typeof row.seating_table_id === 'string' ? row.seating_table_id : '';
+
+    let tableResData: { name?: unknown } | null = null;
+    if (!ev && eventId) {
+      const [fetchedEv, tableRes] = await Promise.all([
+        fetchEventRowForOg(supabaseClient, eventId),
+        seatingTableId
+          ? supabaseClient
+              .from('seating_tables')
+              .select('name')
+              .eq('id', seatingTableId)
+              .maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      ev = fetchedEv;
+      tableResData = tableRes.data as { name?: unknown } | null;
+    }
+
+    if (!ev) {
+      return null;
+    }
+
+    const invCfg = isPlainRecord(ev.invitation_config) ? ev.invitation_config : {};
+    const coverVersion = extractCoverCacheVersion(ev, invCfg, options?.versionParam);
+    const pageUrl = appendVersionToPageUrl(
+      `${cleanOrigin}/i/${encodeURIComponent(resolvedToken)}`,
+      options?.versionParam || coverVersion,
+    );
+
+    const guestDisplayName = String(row.guest_name ?? '').trim() || 'Invité d’honneur';
+    const tableName =
+      rpcTableName ||
+      (typeof tableResData?.name === 'string'
+        ? tableResData.name.trim()
+        : typeof invMeta.tableName === 'string'
+          ? invMeta.tableName.trim()
+          : '');
+    const maxEntries =
+      typeof row.max_entries === 'number' && Number.isFinite(row.max_entries)
+        ? Math.max(1, Math.round(row.max_entries))
+        : 1;
+
+    const coupleNames = String(invCfg.coupleNames ?? ev.name ?? '').trim() || 'Invitation Personnelle';
+    const ogTitle = buildEventOgTitle(ev, invCfg);
+
+    const guestSummary = [
+      `Invitation pour ${guestDisplayName}`,
+      tableName ? `Table : ${tableName}` : '',
+      `${maxEntries} ${maxEntries > 1 ? 'places autorisées' : 'place autorisée'}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const imageInfo = await resolveCoverOgImageInfo({
+      rawCoverUrl: ev.cover_image_url,
+      rawCoverPath: ev.cover_image_path,
+      precomputedCoverOgSignedUrl: invCfg.coverOgSignedUrl,
+      coverVersion,
+      eventId: String(ev.id ?? eventId),
+      origin: cleanOrigin,
+    });
+
+    return {
+      title: ogTitle.slice(0, 140),
+      description: buildEventDescriptionText(ev, invCfg, guestSummary),
+      imageUrl: imageInfo.url,
+      imageWidth: imageInfo.width,
+      imageHeight: imageInfo.height,
+      imageAlt: `Photo de couverture — ${coupleNames}`.slice(0, 120),
+      pageUrl,
+      redirectUrl: pageUrl,
+      siteName,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildFallbackOgMetadata(
+  origin: string,
+  invitationIdOrToken?: string,
+  versionParam?: string,
+): InvitationOgMetadata {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const cleanRef = (invitationIdOrToken ?? '').trim();
+  const baseRedirect =
+    cleanRef && isValidInvitationOrEventLookupId(cleanRef)
+      ? `${cleanOrigin}/i/${encodeURIComponent(cleanRef)}`
+      : `${cleanOrigin}/`;
+  const redirectUrl = appendVersionToPageUrl(baseRedirect, versionParam);
+
+  return {
+    title: 'Invitation Personnelle',
+    description: 'Découvrez les détails de notre événement et confirmez votre présence.',
+    imageUrl: resolveDefaultCoverOgUrl(cleanOrigin, versionParam),
+    imageWidth: DEFAULT_EVENT_COVER_OG_WIDTH,
+    imageHeight: DEFAULT_EVENT_COVER_OG_HEIGHT,
+    imageAlt: 'Photo de couverture de l’événement',
+    pageUrl: redirectUrl,
+    redirectUrl,
+    siteName: 'Maison des Invitations · Cayo Nexus',
+  };
+}
+
+export function renderOgRedirectHtml(
+  meta: InvitationOgMetadata,
+  options?: { isCrawler?: boolean },
+): string {
+  const safeTitle = escapeHtmlText(meta.title);
+  const safeDescription = escapeHtmlText(meta.description);
+  const safeUrl = escapeHtmlText(meta.pageUrl);
+  const safeRedirectUrl = escapeHtmlText(meta.redirectUrl);
+  const safeSiteName = escapeHtmlText(meta.siteName);
+  const safeImage = escapeHtmlText(meta.imageUrl);
+  const safeImageType = escapeHtmlText(inferImageMimeType(meta.imageUrl));
+  const safeImageAlt = escapeHtmlText(meta.imageAlt);
+  const safeJsRedirect = JSON.stringify(meta.redirectUrl).replace(/</g, '\\u003c');
+  const isCrawler = options?.isCrawler === true;
+
+  const humanJsRedirect = isCrawler
+    ? ''
+    : `\n    <script>window.location.replace(${safeJsRedirect});</script>`;
+
+  return `<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${safeTitle}</title>
+    <meta name="description" content="${safeDescription}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="${safeSiteName}" />
+    <meta property="og:url" content="${safeUrl}" />
+    <meta property="og:title" content="${safeTitle}" />
+    <meta property="og:description" content="${safeDescription}" />
+    <meta property="og:image" content="${safeImage}" />
+    <meta property="og:image:secure_url" content="${safeImage}" />
+    <meta property="og:image:type" content="${safeImageType}" />
+    <meta property="og:image:width" content="${meta.imageWidth}" />
+    <meta property="og:image:height" content="${meta.imageHeight}" />
+    <meta property="og:image:alt" content="${safeImageAlt}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${safeTitle}" />
+    <meta name="twitter:description" content="${safeDescription}" />
+    <meta name="twitter:image" content="${safeImage}" />
+    <link rel="canonical" href="${safeRedirectUrl}" />
+    <meta http-equiv="refresh" content="0;url=${safeRedirectUrl}" />${humanJsRedirect}
+  </head>
+  <body>
+    <main style="font-family:system-ui,sans-serif;padding:24px;text-align:center;">
+      <p>Redirection vers votre invitation… <a href="${safeRedirectUrl}">Ouvrir l’invitation</a></p>
+    </main>
+  </body>
+</html>
+`;
+}
+
+export function renderNotFoundOgHtml(origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const safeHomeUrl = escapeHtmlText(`${cleanOrigin}/`);
+  return `<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Invitation introuvable – Maison des Invitations</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Invitation introuvable" />
+    <meta property="og:description" content="Ce lien d’invitation est introuvable ou a expiré." />
+  </head>
+  <body>
+    <main style="font-family:system-ui,sans-serif;padding:32px;text-align:center;">
+      <h1>Invitation introuvable</h1>
+      <p>Ce lien d’invitation n’existe pas ou n’est plus actif.</p>
+      <p><a href="${safeHomeUrl}">Retour à l’accueil</a></p>
+    </main>
+  </body>
+</html>
+`;
+}
+
+export function injectInvitationOgTagsIntoHtml(
+  html: string,
+  meta: InvitationOgMetadata,
+): string {
+  const safeTitle = escapeHtmlText(meta.title);
+  const safeDescription = escapeHtmlText(meta.description);
+  const safeUrl = escapeHtmlText(meta.pageUrl);
+  const safeSiteName = escapeHtmlText(meta.siteName);
+  const safeImage = meta.imageUrl ? escapeHtmlText(meta.imageUrl) : '';
+  const safeImageType = meta.imageUrl ? escapeHtmlText(inferImageMimeType(meta.imageUrl)) : '';
+  const safeImageAlt = escapeHtmlText(meta.imageAlt);
+
+  const updated = html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name=["']?description["']?[^>]*>/i,
+      `<meta name="description" content="${safeDescription}" />`,
+    )
+    .replace(
+      /<meta\s+property=["']?og:title["']?[^>]*>/i,
+      `<meta property="og:title" content="${safeTitle}" />`,
+    )
+    .replace(
+      /<meta\s+property=["']?og:description["']?[^>]*>/i,
+      `<meta property="og:description" content="${safeDescription}" />`,
+    )
+    .replace(
+      /<meta\s+(?:property|name)=["']?(?:og:url|og:site_name|og:image(?::secure_url|:type|:alt|:width|:height)?|twitter:title|twitter:description|twitter:image)["']?[^>]*>\s*/gi,
+      '',
+    );
+
+  const extraTags = [
+    `    <meta property="og:url" content="${safeUrl}" />`,
+    `    <meta property="og:site_name" content="${safeSiteName}" />`,
+    `    <meta name="twitter:title" content="${safeTitle}" />`,
+    `    <meta name="twitter:description" content="${safeDescription}" />`,
+    ...(safeImage
+      ? [
+          `    <meta property="og:image" content="${safeImage}" />`,
+          `    <meta property="og:image:secure_url" content="${safeImage}" />`,
+          `    <meta property="og:image:type" content="${safeImageType}" />`,
+          `    <meta property="og:image:width" content="${meta.imageWidth}" />`,
+          `    <meta property="og:image:height" content="${meta.imageHeight}" />`,
+          `    <meta property="og:image:alt" content="${safeImageAlt}" />`,
+          `    <meta name="twitter:image" content="${safeImage}" />`,
+        ]
+      : []),
+  ].join('\n');
+
+  const ogTypeTagRe = /(<meta\s+property=["']?og:type["']?[^>]*>)/i;
+  if (ogTypeTagRe.test(updated)) {
+    return updated.replace(ogTypeTagRe, `$1\n${extraTags}`);
+  }
+
+  return updated.replace(/<\/head>/i, `${extraTags}\n  </head>`);
+}
