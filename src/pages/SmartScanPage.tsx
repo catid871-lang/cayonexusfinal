@@ -21,20 +21,25 @@ import { useSupabaseRealtimeSync } from '../hooks/useSupabaseRealtimeSync';
 import { readSafeStorageItem, writeSafeStorageItem } from '../lib/supabase/client';
 import { formatDateTimeFr } from '../lib/utils';
 import {
+  listEventStaffAssignments,
   listEvents,
   listScanLogs,
   listScannerDevices,
+  listStaffUsers,
   registerScannerDevice,
   revokeScannerDevice,
   validateEntryScan,
   type SmartScanResult,
 } from '../services/studioService';
 import {
+  ROLE_LABELS,
   UserRole,
   type CayoEventRecord,
+  type EventStaffRecord,
   type ScanLogRecord,
   type ScanOutcome,
   type ScannerDeviceRecord,
+  type StaffUserProfile,
 } from '../types/domain';
 
 const OUTCOME_LABELS: Record<ScanOutcome, string> = {
@@ -71,8 +76,11 @@ export const SmartScanPage: React.FC = () => {
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [newDeviceLabel, setNewDeviceLabel] = useState('');
+  const [newDeviceUserUid, setNewDeviceUserUid] = useState('');
   const [newDeviceTtlHours, setNewDeviceTtlHours] = useState<string>('24');
   const [registeringDevice, setRegisteringDevice] = useState(false);
+  const [eventStaffList, setEventStaffList] = useState<EventStaffRecord[]>([]);
+  const [staffDirectory, setStaffDirectory] = useState<Record<string, StaffUserProfile>>({});
 
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -126,11 +134,11 @@ export const SmartScanPage: React.FC = () => {
       setScannerDevices(devices);
       const savedId = readSafeStorageItem(`${DEVICE_STORAGE_PREFIX}${eventId}`) || '';
       const matchedSaved = devices.find((d) => d.id === savedId);
-      if (matchedSaved) {
+      if (matchedSaved && isDeviceActiveAndValid(matchedSaved)) {
         setSelectedDeviceId(matchedSaved.id);
       } else {
-        const firstValid = devices.find((d) => isDeviceActiveAndValid(d)) ?? devices[0];
-        const nextId = firstValid?.id ?? '';
+        const firstValid = devices.find((d) => isDeviceActiveAndValid(d));
+        const nextId = firstValid?.id ?? matchedSaved?.id ?? devices[0]?.id ?? '';
         setSelectedDeviceId(nextId);
         if (nextId) {
           writeSafeStorageItem(`${DEVICE_STORAGE_PREFIX}${eventId}`, nextId);
@@ -153,6 +161,38 @@ export const SmartScanPage: React.FC = () => {
       void loadDevices(selectedEventId);
     }
   }, [selectedEventId, loadLogs, loadDevices]);
+
+  useEffect(() => {
+    if (!selectedEventId || !canManageDevices) {
+      setEventStaffList([]);
+      return;
+    }
+    let cancelled = false;
+    const loadAssignableStaff = async () => {
+      try {
+        const [assignments, users] = await Promise.all([
+          listEventStaffAssignments(selectedEventId).catch(() => [] as EventStaffRecord[]),
+          profile?.role === UserRole.SUPER_ADMIN
+            ? listStaffUsers().catch(() => [] as StaffUserProfile[])
+            : Promise.resolve([] as StaffUserProfile[]),
+        ]);
+        if (cancelled) return;
+        setEventStaffList(assignments.filter((a) => a.status === 'active'));
+        if (users.length > 0) {
+          const byUid: Record<string, StaffUserProfile> = {};
+          for (const u of users) byUid[u.uid] = u;
+          setStaffDirectory(byUid);
+        }
+        setNewDeviceUserUid((prev) => prev || profile?.uid || '');
+      } catch {
+        // Ignorer si accès restreint
+      }
+    };
+    void loadAssignableStaff();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedEventId, canManageDevices, profile?.role, profile?.uid]);
 
   useSupabaseRealtimeSync({
     channelKey: `smartscan:${selectedEventId || 'none'}`,
@@ -190,11 +230,23 @@ export const SmartScanPage: React.FC = () => {
     };
   }, [stopCamera]);
 
+  const selectedDevice = scannerDevices.find((d) => d.id === selectedDeviceId) ?? null;
+  const hasActiveValidDevice = Boolean(selectedDevice && isDeviceActiveAndValid(selectedDevice));
+
   const processScanCode = useCallback(
     async (rawCode: string) => {
       if (!selectedEventId || busyScanRef.current) return;
       const trimmed = rawCode.trim();
       if (!trimmed) return;
+
+      if (!selectedDevice || !isDeviceActiveAndValid(selectedDevice)) {
+        setError(
+          canManageDevices
+            ? 'Sélectionnez ou enregistrez un terminal Smart Scan actif avant de scanner.'
+            : 'Aucun terminal Smart Scan actif n’est autorisé pour cet événement. Demandez à un responsable d’en enregistrer un.',
+        );
+        return;
+      }
 
       const now = Date.now();
       if (
@@ -212,7 +264,7 @@ export const SmartScanPage: React.FC = () => {
         const result = await validateEntryScan({
           eventId: selectedEventId,
           rawCodeOrToken: trimmed,
-          scannerDeviceId: selectedDeviceId || undefined,
+          scannerDeviceId: selectedDevice.id,
         });
         setLastResult(result);
         await loadLogs(selectedEventId);
@@ -223,7 +275,7 @@ export const SmartScanPage: React.FC = () => {
         busyScanRef.current = false;
       }
     },
-    [selectedEventId, selectedDeviceId, loadLogs],
+    [selectedEventId, selectedDevice, canManageDevices, loadLogs],
   );
 
   const handleSelectDevice = (deviceId: string) => {
@@ -240,15 +292,13 @@ export const SmartScanPage: React.FC = () => {
     setDeviceError(null);
     try {
       const ttlHours = Number(newDeviceTtlHours);
-      const expiresAtIso =
-        Number.isFinite(ttlHours) && ttlHours > 0
-          ? new Date(Date.now() + ttlHours * 3600 * 1000).toISOString()
-          : null;
+      const effectiveHours = Number.isFinite(ttlHours) && ttlHours > 0 ? ttlHours : 24;
+      const expiresAtIso = new Date(Date.now() + effectiveHours * 3600 * 1000).toISOString();
 
       const created = await registerScannerDevice({
         eventId: selectedEventId,
-        label: newDeviceLabel.trim() || `Poste ${profile?.displayName || 'Smart Scan'}`,
-        userUid: profile?.uid,
+        deviceLabel: newDeviceLabel.trim() || `Poste ${profile?.displayName || 'Smart Scan'}`,
+        userUid: newDeviceUserUid || profile?.uid,
         expiresAtIso,
       });
       setNewDeviceLabel('');
@@ -357,12 +407,17 @@ export const SmartScanPage: React.FC = () => {
     return (
       <div className={`rounded-xl border-2 p-5 space-y-2 ${styleClass}`} role="status">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <Icon className="h-6 w-6 shrink-0" />
             <span className="text-base font-bold">{OUTCOME_LABELS[res.outcome]}</span>
+            {res.replayed && (
+              <span className="rounded bg-black/10 px-2 py-0.5 text-[11px] font-semibold">
+                Rejeu idempotent
+              </span>
+            )}
           </div>
           <span className="font-mono text-sm font-semibold tabular-nums">
-            {res.validatedEntries}/{res.maxEntries}
+            {res.validatedTotal}/{res.maxEntries}
           </span>
         </div>
         <p className="text-sm font-medium">{res.message}</p>
@@ -378,6 +433,14 @@ export const SmartScanPage: React.FC = () => {
           {res.shortCode && (
             <span className="font-mono">
               Code : <strong>{res.shortCode}</strong>
+            </span>
+          )}
+          <span className="font-mono tabular-nums">
+            Acceptées : <strong>+{res.entriesAccepted}/{res.entriesRequested}</strong>
+          </span>
+          {res.logId && (
+            <span className="font-mono">
+              Journal : <strong>{res.logId.slice(0, 8)}…</strong>
             </span>
           )}
         </div>
@@ -512,6 +575,14 @@ export const SmartScanPage: React.FC = () => {
                 />
               )}
 
+              {!hasActiveValidDevice && (
+                <div className="rounded-lg border border-[#F59E0B]/50 bg-[#FFFBEB] px-3 py-2 text-[11px] text-[#78350F]">
+                  {canManageDevices
+                    ? 'Aucun terminal actif sélectionné. Enregistrez ou sélectionnez un terminal actif pour valider les entrées.'
+                    : 'Aucun terminal actif disponible pour cet événement. Demandez à un responsable d’autoriser un poste.'}
+                </div>
+              )}
+
               {scannerDevices.length === 0 ? (
                 <p className="text-xs text-[#5A5766]">
                   Aucun terminal enregistré dans <span className="font-mono">scanner_devices</span>{' '}
@@ -531,7 +602,7 @@ export const SmartScanPage: React.FC = () => {
                     onChange={(e) => handleSelectDevice(e.target.value)}
                     className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs text-[#111115] focus:outline-none focus:border-[#6B35C4]"
                   >
-                    <option value="">Aucun appareil sélectionné (null)</option>
+                    <option value="">Sélectionner un terminal actif...</option>
                     {scannerDevices.map((dev) => {
                       const expired = isDeviceExpired(dev);
                       const statusTag =
@@ -544,7 +615,7 @@ export const SmartScanPage: React.FC = () => {
                               : 'ACTIF';
                       return (
                         <option key={dev.id} value={dev.id}>
-                          {dev.label} [{statusTag}] ({dev.id.slice(0, 8)}…)
+                          {dev.deviceLabel} [{statusTag}] ({dev.id.slice(0, 8)}…)
                         </option>
                       );
                     })}
@@ -579,7 +650,7 @@ export const SmartScanPage: React.FC = () => {
                         <p className="font-mono text-[#5A5766] truncate">ID : {activeDev.id}</p>
                         {activeDev.userUid && (
                           <p className="font-mono text-[#5A5766] truncate">
-                            Utilisateur : {activeDev.userUid}
+                            Utilisateur : {staffDirectory[activeDev.userUid]?.displayName || activeDev.userUid}
                           </p>
                         )}
                         <p className="text-[#5A5766]">
@@ -597,33 +668,62 @@ export const SmartScanPage: React.FC = () => {
                   <p className="text-[11px] font-medium text-[#111115]">
                     Enregistrer un terminal pour cet événement
                   </p>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={newDeviceLabel}
-                      onChange={(e) => setNewDeviceLabel(e.target.value)}
-                      placeholder="Nom du poste (ex. Entrée VIP)"
-                      className="flex-1 min-h-[36px] rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6B35C4]"
-                    />
-                    <select
-                      value={newDeviceTtlHours}
-                      onChange={(e) => setNewDeviceTtlHours(e.target.value)}
-                      aria-label="Durée de validité de l’appareil"
-                      className="min-h-[36px] rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6B35C4]"
-                    >
-                      <option value="24">Valide 24 h</option>
-                      <option value="168">Valide 7 j</option>
-                      <option value="720">Valide 30 j</option>
-                      <option value="0">Sans expiration</option>
-                    </select>
-                    <button
-                      type="submit"
-                      disabled={registeringDevice}
-                      className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-[#6B35C4] px-3 py-1 text-xs font-medium text-white hover:bg-[#5828A8] cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>{registeringDevice ? 'Ajout...' : 'Enregistrer'}</span>
-                    </button>
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={newDeviceLabel}
+                        onChange={(e) => setNewDeviceLabel(e.target.value)}
+                        placeholder="Nom du poste (ex. Entrée VIP)"
+                        className="flex-1 min-h-[36px] rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6B35C4]"
+                      />
+                      <select
+                        value={newDeviceTtlHours}
+                        onChange={(e) => setNewDeviceTtlHours(e.target.value)}
+                        aria-label="Durée de validité de l’appareil"
+                        className="min-h-[36px] rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6B35C4]"
+                      >
+                        <option value="24">Valide 24 h</option>
+                        <option value="168">Valide 7 j</option>
+                        <option value="720">Valide 30 j</option>
+                        <option value="2160">Valide 90 j</option>
+                      </select>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <select
+                        value={newDeviceUserUid}
+                        onChange={(e) => setNewDeviceUserUid(e.target.value)}
+                        aria-label="Membre du personnel rattaché au terminal"
+                        className="flex-1 min-h-[36px] rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6B35C4]"
+                      >
+                        {profile && (
+                          <option value={profile.uid}>
+                            Mon compte ({profile.displayName} · {ROLE_LABELS[profile.role]})
+                          </option>
+                        )}
+                        {eventStaffList
+                          .filter((es) => es.userUid !== profile?.uid)
+                          .map((es) => {
+                            const staffUser = staffDirectory[es.userUid];
+                            const label = staffUser
+                              ? `${staffUser.displayName} (${ROLE_LABELS[es.assignedRole]})`
+                              : `${ROLE_LABELS[es.assignedRole]} · ${es.userUid.slice(0, 8)}…`;
+                            return (
+                              <option key={es.id} value={es.userUid}>
+                                {label}
+                              </option>
+                            );
+                          })}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={registeringDevice}
+                        className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-[#6B35C4] px-3 py-1 text-xs font-medium text-white hover:bg-[#5828A8] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>{registeringDevice ? 'Ajout...' : 'Enregistrer'}</span>
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}

@@ -1964,15 +1964,11 @@ function mapSupabaseScannerDeviceRow(row: Record<string, unknown>): ScannerDevic
           ? 'expired'
           : 'active';
 
-  const userUid = String(
-    row.user_uid ?? row.assigned_user_uid ?? row.staff_uid ?? row.created_by ?? '',
-  ).trim();
-
   return {
     id: String(row.id ?? ''),
     eventId: String(row.event_id ?? ''),
-    userUid,
-    label: String(row.label ?? row.device_name ?? 'Terminal Smart Scan').trim(),
+    userUid: String(row.user_uid ?? '').trim(),
+    deviceLabel: String(row.device_label ?? 'Terminal Smart Scan').trim(),
     status,
     expiresAt: formatTimestamp(row.expires_at),
     createdAt: formatTimestamp(row.created_at),
@@ -1981,9 +1977,13 @@ function mapSupabaseScannerDeviceRow(row: Record<string, unknown>): ScannerDevic
 
 export async function listScannerDevices(eventId: string): Promise<ScannerDeviceRecord[]> {
   const { supabase } = await requireSupabaseAuthContext();
+  if (!isUuid(eventId)) {
+    throw new Error('Identifiant d’événement invalide.');
+  }
+
   const { data, error } = await supabase
     .from('scanner_devices')
-    .select('*')
+    .select('id, event_id, user_uid, device_label, status, expires_at, created_at')
     .eq('event_id', eventId)
     .order('created_at', { ascending: false });
 
@@ -1998,80 +1998,69 @@ export async function listScannerDevices(eventId: string): Promise<ScannerDevice
 
 export async function registerScannerDevice(input: {
   eventId: string;
-  label: string;
+  deviceLabel: string;
   userUid?: string;
   expiresAtIso?: string | null;
 }): Promise<ScannerDeviceRecord> {
   const { supabase, uid } = await requireSupabaseAuthContext();
-  const cleanLabel = input.label.trim().slice(0, 100) || 'Terminal Entrée';
-  const targetUserUid = isUuid(input.userUid) ? input.userUid : uid;
-
-  const candidatePayloads: Array<Record<string, unknown>> = [
-    {
-      event_id: input.eventId,
-      user_uid: targetUserUid,
-      label: cleanLabel,
-      status: 'active',
-      expires_at: input.expiresAtIso ?? null,
-    },
-    {
-      event_id: input.eventId,
-      assigned_user_uid: targetUserUid,
-      label: cleanLabel,
-      status: 'active',
-      expires_at: input.expiresAtIso ?? null,
-    },
-    {
-      event_id: input.eventId,
-      label: cleanLabel,
-      status: 'active',
-      expires_at: input.expiresAtIso ?? null,
-    },
-  ];
-
-  let lastError: SupabaseDbErrorShape | null = null;
-  for (const payload of candidatePayloads) {
-    const { data, error } = await supabase
-      .from('scanner_devices')
-      .insert(payload)
-      .select('*')
-      .single();
-
-    if (!error && data) {
-      return mapSupabaseScannerDeviceRow(data as Record<string, unknown>);
-    }
-
-    lastError = error;
-    const code = String(error?.code ?? '');
-    const msg = String(error?.message ?? '').toLowerCase();
-    const isUnknownCol =
-      code === '42703' ||
-      code === 'PGRST204' ||
-      msg.includes('user_uid') ||
-      msg.includes('assigned_user_uid');
-
-    if (!isUnknownCol) {
-      break;
-    }
+  if (!isUuid(input.eventId)) {
+    throw new Error('Identifiant d’événement invalide.');
   }
 
-  throw new Error(
-    formatSupabaseDbError(lastError ?? {}, 'Impossible d’enregistrer cet appareil scanner'),
-  );
+  const cleanDeviceLabel = input.deviceLabel.trim().slice(0, 100);
+  if (cleanDeviceLabel.length < 2) {
+    throw new Error('Le nom du terminal doit contenir au moins 2 caractères.');
+  }
+
+  const targetUserUid = isUuid(input.userUid) ? input.userUid.trim() : uid;
+  const defaultExpiryIso = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+  const expiresAtIso =
+    typeof input.expiresAtIso === 'string' && input.expiresAtIso.trim()
+      ? input.expiresAtIso.trim()
+      : defaultExpiryIso;
+
+  const { data, error } = await supabase.rpc('register_scanner_device', {
+    p_event_id: input.eventId,
+    p_device_label: cleanDeviceLabel,
+    p_user_uid: targetUserUid,
+    p_expires_at: expiresAtIso,
+  });
+
+  if (error) {
+    throw new Error(
+      formatSupabaseDbError(error, 'Impossible d’enregistrer cet appareil scanner'),
+    );
+  }
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!isPlainObject(row)) {
+    throw new Error('Réponse invalide lors de l’enregistrement de l’appareil scanner.');
+  }
+
+  return mapSupabaseScannerDeviceRow(row);
 }
 
 export async function revokeScannerDevice(deviceId: string, eventId: string): Promise<void> {
   const { supabase } = await requireSupabaseAuthContext();
-  const { error } = await supabase
+  if (!isUuid(deviceId) || !isUuid(eventId)) {
+    throw new Error('Identifiant d’appareil ou d’événement invalide.');
+  }
+
+  const { data, error } = await supabase
     .from('scanner_devices')
     .update({ status: 'revoked' })
     .eq('id', deviceId)
-    .eq('event_id', eventId);
+    .eq('event_id', eventId)
+    .select('id')
+    .maybeSingle();
 
   if (error) {
     throw new Error(
       formatSupabaseDbError(error, 'Impossible de révoquer cet appareil scanner'),
     );
+  }
+  if (!data) {
+    throw new Error('Appareil introuvable ou révocation non autorisée.');
   }
 }
 
@@ -2081,9 +2070,27 @@ export interface SmartScanResult {
   guestName: string;
   tableName: string;
   invitationType: InvitationType;
+  validatedTotal: number;
   validatedEntries: number;
+  entriesAccepted: number;
+  entriesRequested: number;
   maxEntries: number;
   shortCode: string;
+  logId: string | null;
+  replayed: boolean;
+}
+
+function toFiniteInt(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value);
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) {
+      return Math.trunc(parsed);
+    }
+  }
+  return fallback;
 }
 
 export async function validateEntryScan(input: {
@@ -2098,6 +2105,13 @@ export async function validateEntryScan(input: {
   if (!raw) {
     throw new Error('Code QR ou code court requis.');
   }
+
+  if (!isUuid(input.scannerDeviceId)) {
+    throw new Error(
+      'Aucun terminal Smart Scan actif sélectionné. Enregistrez ou sélectionnez un appareil autorisé avant de scanner.',
+    );
+  }
+  const deviceUuid = input.scannerDeviceId.trim();
 
   let parsedToken = raw;
   if (raw.startsWith('{')) {
@@ -2127,8 +2141,20 @@ export async function validateEntryScan(input: {
     throw new Error('Code QR ou code court requis.');
   }
 
-  // Vérification non destructive de l'appartenance à l'événement sélectionné avant d'incrémenter les entrées
+  const entriesCount = Math.max(1, Math.round(input.entriesRequested ?? 1));
+
+  // Vérification non destructive de l'appartenance à l'événement sélectionné (public_token OU short_code)
   if (input.eventId) {
+    let matchedEventId = '';
+    let matchedPreview: {
+      guestName: string;
+      tableName: string;
+      invitationType: InvitationType;
+      validatedEntries: number;
+      maxEntries: number;
+      shortCode: string;
+    } | null = null;
+
     const lookupRes = await supabase
       .rpc('get_public_invitation_by_token', { p_token: cleanToken })
       .then((res) => res, () => ({ data: null, error: null }));
@@ -2137,42 +2163,74 @@ export async function validateEntryScan(input: {
     if (isPlainObject(rawLookup)) {
       const nestedEv = isPlainObject(rawLookup.event) ? rawLookup.event : null;
       const nestedInv = isPlainObject(rawLookup.invitation) ? rawLookup.invitation : null;
-      const matchedEventId = String(
+      matchedEventId = String(
         nestedInv?.event_id ?? nestedEv?.id ?? rawLookup.event_id ?? rawLookup.eventId ?? '',
       ).trim();
+      const validatedVal = toFiniteInt(
+        nestedInv?.validated_entries ?? rawLookup.validated_entries,
+        0,
+      );
+      matchedPreview = {
+        guestName: String(
+          nestedInv?.guest_name ?? rawLookup.guest_name ?? rawLookup.guestName ?? 'Invité',
+        ),
+        tableName: String(
+          nestedInv?.table_name ?? rawLookup.table_name ?? rawLookup.tableName ?? '',
+        ),
+        invitationType: ((nestedInv?.invitation_type ??
+          rawLookup.invitation_type ??
+          'solo') as InvitationType),
+        validatedEntries: validatedVal,
+        maxEntries: toFiniteInt(nestedInv?.max_entries ?? rawLookup.max_entries, 1),
+        shortCode: String(nestedInv?.short_code ?? rawLookup.short_code ?? ''),
+      };
+    } else {
+      const directRes = await supabase
+        .from('invitations')
+        .select('event_id, guest_name, invitation_type, validated_entries, max_entries, short_code, metadata')
+        .or(`public_token.ilike.${cleanToken},short_code.ilike.${cleanToken}`)
+        .maybeSingle()
+        .then((res) => res, () => ({ data: null, error: null }));
 
-      if (matchedEventId && matchedEventId !== input.eventId) {
-        return {
-          outcome: 'INVALID',
-          message: 'Cette invitation appartient à un autre événement que celui sélectionné.',
-          guestName: String(
-            nestedInv?.guest_name ?? rawLookup.guest_name ?? rawLookup.guestName ?? 'Invité',
-          ),
-          tableName: String(
-            nestedInv?.table_name ?? rawLookup.table_name ?? rawLookup.tableName ?? '',
-          ),
-          invitationType: ((nestedInv?.invitation_type ??
-            rawLookup.invitation_type ??
-            'solo') as InvitationType),
-          validatedEntries:
-            typeof (nestedInv?.validated_entries ?? rawLookup.validated_entries) === 'number'
-              ? Number(nestedInv?.validated_entries ?? rawLookup.validated_entries)
-              : 0,
-          maxEntries:
-            typeof (nestedInv?.max_entries ?? rawLookup.max_entries) === 'number'
-              ? Number(nestedInv?.max_entries ?? rawLookup.max_entries)
-              : 1,
-          shortCode: String(nestedInv?.short_code ?? rawLookup.short_code ?? ''),
+      if (directRes.data && isPlainObject(directRes.data)) {
+        const d = directRes.data as Record<string, unknown>;
+        const meta = isPlainObject(d.metadata) ? d.metadata : {};
+        matchedEventId = String(d.event_id ?? '').trim();
+        matchedPreview = {
+          guestName: String(d.guest_name ?? 'Invité'),
+          tableName: String(meta.tableName ?? ''),
+          invitationType: (d.invitation_type as InvitationType) ?? 'solo',
+          validatedEntries: toFiniteInt(d.validated_entries, 0),
+          maxEntries: toFiniteInt(d.max_entries, 1),
+          shortCode: String(d.short_code ?? ''),
         };
       }
     }
+
+    if (matchedEventId && matchedEventId !== input.eventId && matchedPreview) {
+      return {
+        outcome: 'INVALID',
+        message: 'Cette invitation appartient à un autre événement que celui sélectionné.',
+        guestName: matchedPreview.guestName,
+        tableName: matchedPreview.tableName,
+        invitationType: matchedPreview.invitationType,
+        validatedTotal: matchedPreview.validatedEntries,
+        validatedEntries: matchedPreview.validatedEntries,
+        entriesAccepted: 0,
+        entriesRequested: entriesCount,
+        maxEntries: matchedPreview.maxEntries,
+        shortCode: matchedPreview.shortCode,
+        logId: null,
+        replayed: false,
+      };
+    }
   }
 
-  const deviceUuid = isUuid(input.scannerDeviceId) ? input.scannerDeviceId : null;
-  const entriesCount = Math.max(1, Math.round(input.entriesRequested ?? 1));
   const idempotencyKey =
     input.idempotencyKey?.trim() ||
-    `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
 
   const { data: rpcData, error: rpcErr } = await supabase.rpc('validate_entry_scan', {
     p_token: cleanToken,
@@ -2199,20 +2257,43 @@ export async function validateEntryScan(input: {
       ? (rawOutcome as ScanOutcome)
       : 'INVALID';
 
-  const validatedEntriesRaw = payloadRaw.validatedEntries ?? payloadRaw.validated_entries;
-  const maxEntriesRaw = payloadRaw.maxEntries ?? payloadRaw.max_entries;
+  const validatedTotal = toFiniteInt(
+    payloadRaw.validated_total ??
+      payloadRaw.validatedTotal ??
+      payloadRaw.validated_entries ??
+      payloadRaw.validatedEntries,
+    0,
+  );
+  const maxEntries = toFiniteInt(payloadRaw.max_entries ?? payloadRaw.maxEntries, 1);
+  const entriesRequestedVal = toFiniteInt(
+    payloadRaw.entries_requested ?? payloadRaw.entriesRequested,
+    entriesCount,
+  );
+  const entriesAcceptedVal = toFiniteInt(
+    payloadRaw.entries_accepted ?? payloadRaw.entriesAccepted,
+    outcome === 'VALID' || outcome === 'PARTIAL_ENTRY' ? entriesRequestedVal : 0,
+  );
+  const rawLogId = payloadRaw.log_id ?? payloadRaw.logId;
+  const logId =
+    typeof rawLogId === 'string' && rawLogId.trim().length > 0 ? rawLogId.trim() : null;
+  const replayed = Boolean(payloadRaw.replayed);
 
   return {
     outcome,
     message: String(payloadRaw.message ?? 'Résultat du contrôle d’accès.'),
-    guestName: String(payloadRaw.guestName ?? payloadRaw.guest_name ?? 'Invité'),
-    tableName: String(payloadRaw.tableName ?? payloadRaw.table_name ?? ''),
-    invitationType: ((payloadRaw.invitationType ??
-      payloadRaw.invitation_type ??
+    guestName: String(payloadRaw.guest_name ?? payloadRaw.guestName ?? 'Invité'),
+    tableName: String(payloadRaw.table_name ?? payloadRaw.tableName ?? ''),
+    invitationType: ((payloadRaw.invitation_type ??
+      payloadRaw.invitationType ??
       'solo') as InvitationType),
-    validatedEntries: typeof validatedEntriesRaw === 'number' ? validatedEntriesRaw : 0,
-    maxEntries: typeof maxEntriesRaw === 'number' ? maxEntriesRaw : 1,
-    shortCode: String(payloadRaw.shortCode ?? payloadRaw.short_code ?? ''),
+    validatedTotal,
+    validatedEntries: validatedTotal,
+    entriesAccepted: entriesAcceptedVal,
+    entriesRequested: entriesRequestedVal,
+    maxEntries,
+    shortCode: String(payloadRaw.short_code ?? payloadRaw.shortCode ?? ''),
+    logId,
+    replayed,
   };
 }
 

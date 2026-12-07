@@ -85,7 +85,7 @@ const SUPABASE_SCHEMA_TABLES: BlueprintSummary['collections'] = [
     path: 'public.scanner_devices',
     entityName: 'ScannerDevice',
     description: 'Terminaux de contrôle d’accès portiers autorisés.',
-    requiredFields: ['id', 'event_id', 'label', 'status'],
+    requiredFields: ['id', 'event_id', 'user_uid', 'device_label', 'status'],
   },
   {
     path: 'public.scan_logs',

@@ -17,7 +17,7 @@ export const isSupabaseConfigured = Boolean(supabaseUrl && supabasePublishableKe
 
 export function getSupabaseConfigError(): string | null {
   if (!supabaseUrl || !supabasePublishableKey) {
-    return 'Configuration Supabase manquante : vérifiez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY.';
+    return 'Configuration Supabase manquante : vérifiez VITE_SUPABASE_URL et VITE_SUPABASE_PUBLISHABLE_KEY.';
   }
   return null;
 }

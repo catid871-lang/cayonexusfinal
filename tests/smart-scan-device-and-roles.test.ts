@@ -19,10 +19,32 @@ function testSmartScanRolesAndDeviceWiring() {
     path.resolve(process.cwd(), 'src/services/studioService.ts'),
     'utf-8',
   );
-  const migrationSrc = fs.readFileSync(
-    path.resolve(process.cwd(), 'supabase/migrations/20261207_smart_scan_rpc.sql'),
+  const domainSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/types/domain.ts'),
     'utf-8',
   );
+  const syncMigrationSrc = fs.readFileSync(
+    path.resolve(
+      process.cwd(),
+      'supabase/migrations/20261208_sync_scanner_devices_and_validate_entry_scan.sql',
+    ),
+    'utf-8',
+  );
+  const viteConfigSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'vite.config.ts'),
+    'utf-8',
+  );
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf-8');
+  const pwaUpdateSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/pwaUpdate.ts'),
+    'utf-8',
+  );
+  const pwaBannerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PWAUpdateBanner.tsx'),
+    'utf-8',
+  );
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  const vercelSrc = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf-8');
 
   // 1) Vérification des 3 rôles autorisés côté routeur et navigation
   assert.ok(
@@ -34,22 +56,90 @@ function testSmartScanRolesAndDeviceWiring() {
     'AppShell doit afficher Smart Scan aux 3 rôles',
   );
 
-  // 2) Vérification de la gestion des appareils scanner_devices dans SmartScanPage & studioService
-  assert.ok(studioServiceSrc.includes('export async function listScannerDevices'));
-  assert.ok(studioServiceSrc.includes('export async function registerScannerDevice'));
-  assert.ok(studioServiceSrc.includes('export async function revokeScannerDevice'));
-  assert.ok(smartScanSrc.includes('listScannerDevices'));
-  assert.ok(smartScanSrc.includes('registerScannerDevice'));
-  assert.ok(smartScanSrc.includes('revokeScannerDevice'));
-  assert.ok(smartScanSrc.includes('scannerDeviceId: selectedDeviceId || undefined'));
+  // 2) Problème 1 : scanner_devices aligné strictement sur device_label & user_uid (sans insertions multi-colonnes supposées)
+  assert.ok(domainSrc.includes('deviceLabel: string;'));
+  assert.ok(studioServiceSrc.includes('device_label'));
+  assert.ok(!studioServiceSrc.includes('assigned_user_uid'));
+  assert.ok(!studioServiceSrc.includes('candidatePayloads'));
+  assert.ok(
+    studioServiceSrc.includes(
+      "select('id, event_id, user_uid, device_label, status, expires_at, created_at')",
+    ),
+  );
+  assert.ok(smartScanSrc.includes('dev.deviceLabel'));
 
-  // 3) Vérification du contrôle d'événement, d'idempotence et de device dans validateEntryScan + RPC
-  assert.ok(studioServiceSrc.includes('p_scanner_device_id: deviceUuid'));
-  assert.ok(studioServiceSrc.includes('p_idempotency_key: idempotencyKey'));
-  assert.ok(studioServiceSrc.includes("get_public_invitation_by_token"));
-  assert.ok(migrationSrc.includes('FROM public.scanner_devices sd'));
-  assert.ok(migrationSrc.includes('Cet appareil scanner est révoqué ou désactivé.'));
-  assert.ok(migrationSrc.includes('Cet appareil scanner a expiré.'));
+  // 3) Problèmes 2 & 3 : RPC register_scanner_device + validate_entry_scan(uuid) sans surcharge text
+  assert.ok(studioServiceSrc.includes("supabase.rpc('register_scanner_device'"));
+  assert.ok(
+    syncMigrationSrc.includes(
+      'CREATE OR REPLACE FUNCTION public.validate_entry_scan(\n  p_token text,\n  p_scanner_device_id uuid DEFAULT NULL',
+    ),
+  );
+  assert.ok(
+    syncMigrationSrc.includes('CREATE OR REPLACE FUNCTION public.register_scanner_device('),
+  );
+  assert.ok(
+    syncMigrationSrc.includes('prevent_revoked_scanner_device_reactivation'),
+  );
+  assert.ok(
+    syncMigrationSrc.includes('scanner_devices_select_authorized') &&
+      syncMigrationSrc.includes('scanner_devices_insert_managers') &&
+      syncMigrationSrc.includes('scanner_devices_update_managers'),
+  );
+  assert.ok(syncMigrationSrc.includes("v_user_role = 'GATEKEEPER'"));
+  assert.ok(syncMigrationSrc.includes('Cet appareil scanner a été révoqué.'));
+  assert.ok(syncMigrationSrc.includes('Cet appareil scanner a expiré.'));
+
+  // 4) Problème 4 : contrat complet SmartScanResult (validated_total, entries_accepted, entries_requested, log_id, replayed)
+  for (const field of [
+    'validatedTotal: number;',
+    'entriesAccepted: number;',
+    'entriesRequested: number;',
+    'logId: string | null;',
+    'replayed: boolean;',
+  ]) {
+    assert.ok(studioServiceSrc.includes(field), `SmartScanResult doit contenir ${field}`);
+  }
+  for (const sqlField of [
+    "'validated_total'",
+    "'entries_accepted'",
+    "'entries_requested'",
+    "'max_entries'",
+    "'outcome'",
+    "'log_id'",
+    "'replayed'",
+  ]) {
+    assert.ok(syncMigrationSrc.includes(sqlField), `RPC SQL doit retourner ${sqlField}`);
+  }
+  assert.ok(studioServiceSrc.includes('payloadRaw.validated_total'));
+  assert.ok(smartScanSrc.includes('res.validatedTotal'));
+  assert.ok(smartScanSrc.includes('Rejeu idempotent'));
+
+  // 5) Problème 5 : cycle complet de mise à jour PWA
+  assert.ok(viteConfigSrc.includes('cleanupOutdatedCaches: true'));
+  assert.ok(viteConfigSrc.includes('clientsClaim: true'));
+  assert.ok(pwaUpdateSrc.includes("from 'virtual:pwa-register'"));
+  assert.ok(pwaUpdateSrc.includes('onNeedRefresh'));
+  assert.ok(pwaUpdateSrc.includes('SKIP_WAITING'));
+  assert.ok(pwaUpdateSrc.includes('controllerchange'));
+  assert.ok(mainSrc.includes('initPwaServiceWorker'));
+  assert.ok(pwaBannerSrc.includes('Nouvelle version disponible'));
+  assert.ok(pwaBannerSrc.includes('applyPwaUpdate'));
+  assert.ok(appSrc.includes('PWAUpdateBanner'));
+
+  // 6) Problème 6 : configuration Vercel
+  const vercelJson = JSON.parse(vercelSrc) as {
+    buildCommand?: string;
+    outputDirectory?: string;
+    env?: Record<string, string>;
+    build?: { env?: Record<string, string> };
+  };
+  assert.equal(vercelJson.buildCommand, 'npm run build');
+  assert.equal(vercelJson.outputDirectory, 'dist');
+  assert.ok(vercelJson.env?.VITE_SUPABASE_URL);
+  assert.ok(vercelJson.env?.VITE_SUPABASE_PUBLISHABLE_KEY);
+  assert.ok(vercelJson.build?.env?.VITE_SUPABASE_URL);
+  assert.ok(vercelJson.build?.env?.VITE_SUPABASE_PUBLISHABLE_KEY);
 }
 
 testSmartScanRolesAndDeviceWiring();

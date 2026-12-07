@@ -333,7 +333,7 @@ export interface ScannerDeviceRecord {
   id: string;
   eventId: string;
   userUid: string;
-  label: string;
+  deviceLabel: string;
   status: ScannerDeviceStatus;
   expiresAt: string | null;
   createdAt: string | null;
