@@ -10,6 +10,7 @@ import {
   resolveShareableAppOrigin,
 } from '../src/lib/whatsappInvitation.ts';
 import { assertAbsoluteHttpsCoverUrl } from '../src/services/eventPatchUtils.ts';
+import sharp from 'sharp';
 import {
   DEFAULT_EVENT_COVER_OG_HEIGHT,
   DEFAULT_EVENT_COVER_OG_PATH,
@@ -19,6 +20,8 @@ import {
   buildEventDescriptionText,
   buildEventOgTitle,
   buildFallbackOgMetadata,
+  buildWhatsappCroppedOgImageUrl,
+  cropCoverImageToWhatsAppBanner,
   escapeHtmlText,
   inferImageMimeType,
   injectInvitationOgTagsIntoHtml,
@@ -522,9 +525,94 @@ async function testApiOgServerlessRoutingHandlesRewrittenPaths() {
       headers: { host: 'cayonexusinvitation.vercel.app' },
     });
     assert.equal(resEventUnknown.status, 404);
+
+    // En mode image sans résultat Supabase, /api/og?mode=image redirige proprement vers l'image par défaut 1200x630
+    const resImageModeFallback = await fetch(`${base}/api/og?mode=image&v=4`, {
+      redirect: 'manual',
+      headers: { host: 'cayoeventet.vercel.app' },
+    });
+    assert.equal(resImageModeFallback.status, 302);
+    const fallbackLocation = resImageModeFallback.headers.get('location') ?? '';
+    assert.ok(
+      fallbackLocation.startsWith('https://') &&
+        fallbackLocation.endsWith('/default-event-cover.jpg?v=4'),
+      `Redirection inattendue : ${fallbackLocation}`,
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+}
+
+async function testWhatsappLandscapeBannerCropAndImageMode() {
+  // 1) Vérifie l'URL dédiée au recadrage WhatsApp 1200x630
+  const croppedUrl = buildWhatsappCroppedOgImageUrl('https://cayoeventet.vercel.app', {
+    token: 'cn_test_token_1234',
+    versionParam: '4',
+  });
+  assert.equal(
+    croppedUrl,
+    'https://cayoeventet.vercel.app/api/og?mode=image&token=cn_test_token_1234&v=4',
+  );
+
+  // 2) Génère une image portrait verticale 1080x1350 avec une zone claire en haut (visages)
+  //    et une zone sombre en bas, puis vérifie le recadrage 1200x630 centré haut/visages.
+  const portraitBuffer = await sharp({
+    create: {
+      width: 1080,
+      height: 1350,
+      channels: 3,
+      background: { r: 28, g: 24, b: 30 },
+    },
+  })
+    .composite([
+      {
+        input: await sharp({
+          create: {
+            width: 420,
+            height: 280,
+            channels: 3,
+            background: { r: 235, g: 195, b: 170 },
+          },
+        })
+          .png()
+          .toBuffer(),
+        left: 330,
+        top: 180,
+      },
+    ])
+    .jpeg({ quality: 90 })
+    .toBuffer();
+
+  const bannerBuffer = await cropCoverImageToWhatsAppBanner(portraitBuffer);
+  const bannerMeta = await sharp(bannerBuffer).metadata();
+  assert.equal(bannerMeta.format, 'jpeg');
+  assert.equal(bannerMeta.width, 1200);
+  assert.equal(bannerMeta.height, 630);
+  assert.ok(bannerBuffer.byteLength < 300 * 1024);
+
+  // Vérifie que la zone centrale supérieure claire (visage) est bien conservée dans la bannière recadrée
+  const centerCropBuffer = await sharp(bannerBuffer)
+    .extract({ left: 500, top: 200, width: 200, height: 150 })
+    .toBuffer();
+  const centerSample = await sharp(centerCropBuffer).stats();
+  assert.ok(centerSample.channels[0].mean > 150, 'Le recadrage doit préserver le haut/visage du portrait');
+
+  // 3) Vérifie aussi qu'une image paysage 1600x900 est recadrée proprement en 1200x630
+  const landscapeBuffer = await sharp({
+    create: {
+      width: 1600,
+      height: 900,
+      channels: 3,
+      background: { r: 90, g: 70, b: 60 },
+    },
+  })
+    .jpeg()
+    .toBuffer();
+
+  const landscapeBanner = await cropCoverImageToWhatsAppBanner(landscapeBuffer);
+  const landscapeMeta = await sharp(landscapeBanner).metadata();
+  assert.equal(landscapeMeta.width, 1200);
+  assert.equal(landscapeMeta.height, 630);
 }
 
 async function main() {
@@ -535,7 +623,8 @@ async function main() {
   testDefaultCoverImageDimensionsAndApiOgRedirect();
   testVercelBotRewriteConfiguration();
   await testApiOgServerlessRoutingHandlesRewrittenPaths();
-  console.log('Tous les tests WhatsApp personnalisé + OpenGraph + Vercel ont réussi (7/7).');
+  await testWhatsappLandscapeBannerCropAndImageMode();
+  console.log('Tous les tests WhatsApp personnalisé + OpenGraph + Vercel ont réussi (8/8).');
 }
 
 main().catch((err) => {

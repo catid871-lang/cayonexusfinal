@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Request } from 'express';
+import sharp from 'sharp';
 import { loadSupabaseServerConfig } from '../config/supabaseServer.ts';
 
 const PUBLIC_TOKEN_RE = /^[a-zA-Z0-9_-]{12,128}$/;
@@ -145,6 +146,123 @@ function appendVersionToPageUrl(baseUrl: string, versionParam?: string): string 
   if (!cleanVersion) return baseUrl;
   const separator = baseUrl.includes('?') ? '&' : '?';
   return `${baseUrl}${separator}v=${encodeURIComponent(cleanVersion)}`;
+}
+
+export function buildWhatsappCroppedOgImageUrl(
+  origin: string,
+  params: {
+    token?: string;
+    slug?: string;
+    eventId?: string;
+    versionParam?: string;
+  },
+): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const search = new URLSearchParams();
+  search.set('mode', 'image');
+  if (params.token?.trim()) {
+    search.set('token', params.token.trim());
+  } else if (params.slug?.trim()) {
+    search.set('slug', params.slug.trim());
+  } else if (params.eventId?.trim()) {
+    search.set('event_id', params.eventId.trim());
+  }
+  const cleanVersion = sanitizeCacheVersionParam(params.versionParam);
+  if (cleanVersion) {
+    search.set('v', cleanVersion);
+  }
+  return `${cleanOrigin}/api/og?${search.toString()}`;
+}
+
+const MAX_REMOTE_COVER_BYTES = 12 * 1024 * 1024;
+
+export async function cropCoverImageToWhatsAppBanner(
+  inputBuffer: Buffer,
+): Promise<Buffer> {
+  const orientedBuffer = await sharp(inputBuffer, { failOn: 'none' })
+    .rotate()
+    .toBuffer();
+  const meta = await sharp(orientedBuffer, { failOn: 'none' }).metadata();
+  const srcWidth = meta.width ?? 0;
+  const srcHeight = meta.height ?? 0;
+
+  // Pour les photos verticales (portrait), on cible la zone supérieure/centrale
+  // avant l'attention crop afin de préserver les visages et ne jamais couper les têtes.
+  let workingPipeline = sharp(orientedBuffer, { failOn: 'none' });
+  if (srcWidth > 0 && srcHeight > 0) {
+    const aspectRatio = srcWidth / srcHeight;
+    if (aspectRatio < 1.15) {
+      const upperFocusFraction = aspectRatio < 0.7 ? 0.58 : 0.68;
+      const minHeightNeeded = Math.ceil((srcWidth * MIN_WHATSAPP_OG_HEIGHT) / MIN_WHATSAPP_OG_WIDTH);
+      const upperBandHeight = Math.min(
+        srcHeight,
+        Math.max(minHeightNeeded, Math.round(srcHeight * upperFocusFraction)),
+      );
+      if (upperBandHeight < srcHeight && upperBandHeight >= 1) {
+        workingPipeline = workingPipeline.extract({
+          left: 0,
+          top: 0,
+          width: srcWidth,
+          height: upperBandHeight,
+        });
+      }
+    }
+  }
+
+  return workingPipeline
+    .resize({
+      width: MIN_WHATSAPP_OG_WIDTH,
+      height: MIN_WHATSAPP_OG_HEIGHT,
+      fit: 'cover',
+      position: sharp.strategy.attention,
+      withoutEnlargement: false,
+    })
+    .jpeg({
+      quality: 84,
+      mozjpeg: true,
+      progressive: true,
+    })
+    .toBuffer();
+}
+
+export async function fetchAndCropCoverImageToBanner(
+  sourceUrl: string,
+): Promise<Buffer | null> {
+  const supaConfig = loadSupabaseServerConfig();
+  if (!isAllowedDirectCoverUrl(sourceUrl, supaConfig?.url)) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(sourceUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+      },
+    });
+    if (!response.ok) return null;
+
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType && !contentType.startsWith('image/')) {
+      return null;
+    }
+
+    const declaredLength = Number(response.headers.get('content-length') ?? '0');
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_REMOTE_COVER_BYTES) {
+      return null;
+    }
+
+    const arrayBuf = await response.arrayBuffer();
+    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_REMOTE_COVER_BYTES) {
+      return null;
+    }
+
+    return await cropCoverImageToWhatsAppBanner(Buffer.from(arrayBuf));
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeLegacyCloudinaryOgUrl(rawUrl: unknown): string {
@@ -607,7 +725,7 @@ export function buildEventOgTitle(
 export async function buildEventOgMetadataByEventId(
   eventIdOrSlug: string,
   origin: string,
-  options?: { invitationIdOrToken?: string; versionParam?: string },
+  options?: { invitationIdOrToken?: string; versionParam?: string; preserveRawImageUrl?: boolean },
 ): Promise<InvitationOgMetadata | null> {
   const cleanEventId = eventIdOrSlug.trim();
   if (!UUID_RE.test(cleanEventId) && !SLUG_OR_ID_RE.test(cleanEventId)) return null;
@@ -643,6 +761,15 @@ export async function buildEventOgMetadataByEventId(
     });
 
     const resolvedSlug = String(ev.public_slug ?? (!isValidPublicTokenFormat(cleanEventId) && !UUID_RE.test(cleanEventId) ? cleanEventId : '')).trim();
+    const ogImageUrl =
+      !imageInfo.isDefault && !options?.preserveRawImageUrl
+        ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
+            token: cleanInviteRef || undefined,
+            slug: !cleanInviteRef ? resolvedSlug || undefined : undefined,
+            eventId: resolvedEventId,
+            versionParam: options?.versionParam || coverVersion,
+          })
+        : imageInfo.url;
     const baseTargetUrl =
       cleanInviteRef && isValidPublicTokenFormat(cleanInviteRef)
         ? `${cleanOrigin}/i/${encodeURIComponent(cleanInviteRef)}`
@@ -656,7 +783,7 @@ export async function buildEventOgMetadataByEventId(
     return {
       title: ogTitle,
       description: buildEventDescriptionText(ev, invCfg),
-      imageUrl: imageInfo.url,
+      imageUrl: ogImageUrl,
       imageWidth: imageInfo.width,
       imageHeight: imageInfo.height,
       imageAlt: `Photo de couverture — ${coupleNames}`.slice(0, 120),
@@ -672,7 +799,7 @@ export async function buildEventOgMetadataByEventId(
 export async function buildInvitationOgMetadata(
   publicTokenOrId: string,
   origin: string,
-  options?: { versionParam?: string },
+  options?: { versionParam?: string; preserveRawImageUrl?: boolean },
 ): Promise<InvitationOgMetadata | null> {
   const cleanRef = publicTokenOrId.trim();
   if (!isValidInvitationOrEventLookupId(cleanRef)) return null;
@@ -720,6 +847,7 @@ export async function buildInvitationOgMetadata(
       } else if (UUID_RE.test(cleanRef) || SLUG_OR_ID_RE.test(cleanRef)) {
         return await buildEventOgMetadataByEventId(cleanRef, cleanOrigin, {
           versionParam: options?.versionParam,
+          preserveRawImageUrl: options?.preserveRawImageUrl,
         });
       } else {
         return null;
@@ -740,6 +868,14 @@ export async function buildInvitationOgMetadata(
         origin: cleanOrigin,
       });
       const resolvedSlug = String(ev.public_slug ?? cleanRef).trim();
+      const ogImageUrl =
+        !imageInfo.isDefault && !options?.preserveRawImageUrl
+          ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
+              slug: resolvedSlug || cleanRef,
+              eventId: evId,
+              versionParam: options?.versionParam || coverVersion,
+            })
+          : imageInfo.url;
       const targetPath = resolvedSlug
         ? `${cleanOrigin}/invitation/${encodeURIComponent(resolvedSlug)}`
         : `${cleanOrigin}/`;
@@ -750,7 +886,7 @@ export async function buildInvitationOgMetadata(
       return {
         title: buildEventOgTitle(ev, invCfg),
         description: buildEventDescriptionText(ev, invCfg),
-        imageUrl: imageInfo.url,
+        imageUrl: ogImageUrl,
         imageWidth: imageInfo.width,
         imageHeight: imageInfo.height,
         imageAlt: `Photo de couverture — ${coupleNames}`.slice(0, 120),
@@ -849,11 +985,19 @@ export async function buildInvitationOgMetadata(
       eventId: String(ev.id ?? eventId),
       origin: cleanOrigin,
     });
+    const ogImageUrl =
+      !imageInfo.isDefault && !options?.preserveRawImageUrl
+        ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
+            token: resolvedToken,
+            eventId: String(ev.id ?? eventId),
+            versionParam: options?.versionParam || coverVersion,
+          })
+        : imageInfo.url;
 
     return {
       title: ogTitle.slice(0, 140),
       description: buildEventDescriptionText(ev, invCfg, guestSummary),
-      imageUrl: imageInfo.url,
+      imageUrl: ogImageUrl,
       imageWidth: imageInfo.width,
       imageHeight: imageInfo.height,
       imageAlt: `Photo de couverture — ${coupleNames}`.slice(0, 120),
