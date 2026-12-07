@@ -275,13 +275,46 @@ function testOpenGraphHtmlInjectionAndPublicHttpsCoverValidation() {
       { name: 'Mariage Elie & Alice', event_type: 'WEDDING' },
       { coupleNames: 'Elie & Alice' },
     ),
-    'Invitation de mariage – Elie & Alice',
+    'Invitation',
   );
-  assert.ok(
+  assert.equal(
     buildEventDescriptionText(
       { name: 'Mariage Elie & Alice', event_type: 'WEDDING', starts_at: '2026-12-30T15:00:00.000Z' },
       { coupleNames: 'Elie & Alice', venueCity: 'Kinshasa' },
-    ).startsWith('Elie & Alice vous invitent à célébrer leur union'),
+      'Invitation pour Essaie · 1 place autorisée',
+    ),
+    '',
+  );
+
+  const minimalWhatsappHtml = renderOgRedirectHtml(
+    {
+      title: buildEventOgTitle({ name: 'Mariage Elie & Alice', event_type: 'WEDDING' }, {}),
+      description: buildEventDescriptionText({ name: 'Mariage Elie & Alice', event_type: 'WEDDING' }, {}),
+      imageUrl: 'https://hpmbyojbdhcfiohboafe.supabase.co/storage/v1/object/public/event-covers/1111/cover/abc.jpg?v=3',
+      imageWidth: 1200,
+      imageHeight: 630,
+      imageAlt: 'Photo de couverture — Elie & Alice',
+      pageUrl: 'https://cayoeventet.vercel.app/invite/test_code?v=3',
+      redirectUrl: 'https://cayoeventet.vercel.app/invite/test_code?v=3',
+      siteName: 'Maison des Invitations · Cayo Nexus',
+    },
+    { isCrawler: true },
+  );
+  assert.ok(minimalWhatsappHtml.includes('<meta property="og:title" content="Invitation" />'));
+  assert.ok(minimalWhatsappHtml.includes('<meta property="og:description" content="" />'));
+  assert.ok(
+    minimalWhatsappHtml.includes(
+      '<meta property="og:image" content="https://hpmbyojbdhcfiohboafe.supabase.co/storage/v1/object/public/event-covers/1111/cover/abc.jpg?v=3" />',
+    ),
+  );
+  assert.ok(minimalWhatsappHtml.includes('<meta property="og:image:width" content="1200" />'));
+  assert.ok(minimalWhatsappHtml.includes('<meta property="og:image:height" content="630" />'));
+  assert.ok(minimalWhatsappHtml.includes('<meta property="og:type" content="website" />'));
+  assert.ok(minimalWhatsappHtml.includes('<meta name="twitter:card" content="summary_large_image" />'));
+  assert.ok(
+    minimalWhatsappHtml.includes(
+      '<meta name="twitter:image" content="https://hpmbyojbdhcfiohboafe.supabase.co/storage/v1/object/public/event-covers/1111/cover/abc.jpg?v=3" />',
+    ),
   );
   assert.equal(inferImageMimeType('https://cdn.example.com/photo.png?v=1'), 'image/png');
   assert.equal(inferImageMimeType('https://cdn.example.com/photo.webp?v=1'), 'image/webp');

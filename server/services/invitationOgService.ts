@@ -590,45 +590,18 @@ async function fetchInvitationBundleViaRpc(
 }
 
 export function buildEventDescriptionText(
-  ev: Record<string, unknown>,
-  invCfg: Record<string, unknown>,
-  guestSuffix?: string,
+  _ev: Record<string, unknown>,
+  _invCfg: Record<string, unknown>,
+  _guestSuffix?: string,
 ): string {
-  const eventTitle = String(ev.name ?? '').trim() || 'notre événement';
-  const coupleNames = String(invCfg.coupleNames ?? '').trim() || eventTitle;
-  const rawType = String(ev.event_type ?? '').toUpperCase();
-  const inviteLead =
-    rawType === 'WEDDING'
-      ? `${coupleNames} vous invitent à célébrer leur union`
-      : `${coupleNames} vous invitent à partager ${eventTitle}`;
-
-  const dateLabel =
-    String(invCfg.eventDateLabel ?? '')
-      .trim()
-      .replace(/^le\s+/i, '') || formatFrenchDateShort(ev.starts_at);
-  const venueCity = String(invCfg.venueCity ?? '').trim();
-  const venueName = String(ev.venue_name ?? '').trim();
-  const place = venueCity || venueName;
-
-  const details = dateLabel && place ? `${dateLabel} - ${place}` : dateLabel || place;
-  const parts = [inviteLead, details, guestSuffix].filter(Boolean);
-  return parts.join(' · ').slice(0, 220);
+  return '';
 }
 
-export function buildEventOgTitle(ev: Record<string, unknown>, invCfg: Record<string, unknown>): string {
-  const eventTitle = String(ev.name ?? '').trim() || 'Invitation Personnelle';
-  const coupleNames = String(invCfg.coupleNames ?? '').trim() || eventTitle;
-  const rawType = String(ev.event_type ?? '').toUpperCase();
-  if (rawType === 'WEDDING') {
-    if (/^invitation de mariage/i.test(coupleNames)) {
-      return coupleNames.slice(0, 140);
-    }
-    return `Invitation de mariage – ${coupleNames}`.slice(0, 140);
-  }
-  if (/^invitation\b/i.test(eventTitle)) {
-    return eventTitle.slice(0, 140);
-  }
-  return `Invitation – ${eventTitle}`.slice(0, 140);
+export function buildEventOgTitle(
+  _ev: Record<string, unknown>,
+  _invCfg: Record<string, unknown>,
+): string {
+  return 'Invitation';
 }
 
 export async function buildEventOgMetadataByEventId(
@@ -907,8 +880,8 @@ export function buildFallbackOgMetadata(
   const redirectUrl = appendVersionToPageUrl(baseRedirect, versionParam);
 
   return {
-    title: 'Invitation Personnelle',
-    description: 'Découvrez les détails de notre événement et confirmez votre présence.',
+    title: 'Invitation',
+    description: '',
     imageUrl: resolveDefaultCoverOgUrl(cleanOrigin, versionParam),
     imageWidth: DEFAULT_EVENT_COVER_OG_WIDTH,
     imageHeight: DEFAULT_EVENT_COVER_OG_HEIGHT,
