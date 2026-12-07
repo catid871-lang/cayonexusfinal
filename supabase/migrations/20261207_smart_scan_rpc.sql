@@ -25,6 +25,8 @@ DECLARE
   );
   v_inv record;
   v_ev record;
+  v_device record;
+  v_device_uuid uuid;
   v_has_access boolean := false;
   v_table_name text;
   v_guest_name text;
@@ -116,6 +118,37 @@ BEGIN
 
   IF NOT v_has_access THEN
     RAISE EXCEPTION 'Personnel non autorisé à scanner cet événement.';
+  END IF;
+
+  -- 4b) Vérification du terminal scanner si p_scanner_device_id est fourni
+  IF NULLIF(btrim(COALESCE(p_scanner_device_id, '')), '') IS NOT NULL THEN
+    BEGIN
+      v_device_uuid := btrim(p_scanner_device_id)::uuid;
+    EXCEPTION WHEN invalid_text_representation THEN
+      RAISE EXCEPTION 'Identifiant d’appareil scanner invalide.';
+    END;
+
+    SELECT sd.*
+    INTO v_device
+    FROM public.scanner_devices sd
+    WHERE sd.id = v_device_uuid
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Appareil scanner non enregistré.';
+    END IF;
+
+    IF v_device.event_id <> v_ev.id THEN
+      RAISE EXCEPTION 'Cet appareil scanner n’est pas associé à cet événement.';
+    END IF;
+
+    IF lower(COALESCE(v_device.status, '')) <> 'active' THEN
+      RAISE EXCEPTION 'Cet appareil scanner est révoqué ou désactivé.';
+    END IF;
+
+    IF v_device.expires_at IS NOT NULL AND v_device.expires_at <= now() THEN
+      RAISE EXCEPTION 'Cet appareil scanner a expiré.';
+    END IF;
   END IF;
 
   -- 5) Gestion de l'idempotence si une clé est fournie

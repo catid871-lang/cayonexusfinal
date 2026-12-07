@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildInvitationMessage,
   buildInvitationShareUrl,
-  buildPersonalizedWhatsAppInvitationMessage,
   buildWhatsAppShareUrl,
+  checkInvitationMessageReadiness,
   normalizeWhatsAppPhone,
   resolveShareableAppOrigin,
 } from '../src/lib/whatsappInvitation.ts';
@@ -78,54 +79,45 @@ function makeSampleEvent(overrides: Partial<CayoEventRecord> = {}): CayoEventRec
 function testPersonalizedWhatsAppMessagesAreUniqueAndCacheBusted() {
   const event = makeSampleEvent({ coverVersion: 'v1001' });
 
-  const msgA = buildPersonalizedWhatsAppInvitationMessage({
-    event,
-    guestName: 'Couple Mariam',
-    publicToken: 'cn_aaaaaaaaaaaaaaaaaaaaaaaaaaaa1111',
-    shortCode: 'MARIAM26',
-    invitationType: 'couple',
-    maxEntries: 2,
-    tableName: 'Grâce',
-    companionNames: ['Mme Mariam'],
+  const linkA = buildInvitationShareUrl({
     origin: 'https://cayo.example.com',
+    publicToken: 'cn_aaaaaaaaaaaaaaaaaaaaaaaaaaaa1111',
+    event,
+  });
+  const linkB = buildInvitationShareUrl({
+    origin: 'https://cayo.example.com',
+    publicToken: 'cn_bbbbbbbbbbbbbbbbbbbbbbbbbbbb2222',
+    event,
   });
 
-  const msgB = buildPersonalizedWhatsAppInvitationMessage({
-    event,
+  const msgA = buildInvitationMessage({
+    guestName: '  Couple Mariam  ',
+    coupleNames: `  ${event.coupleNames}  `,
+    link: ` ${linkA} `,
+  });
+
+  const msgB = buildInvitationMessage({
     guestName: 'M. Kabasele',
-    publicToken: 'cn_bbbbbbbbbbbbbbbbbbbbbbbbbbbb2222',
-    shortCode: 'KABAS99',
-    invitationType: 'solo',
-    maxEntries: 1,
-    tableName: '',
-    origin: 'https://cayo.example.com',
+    coupleNames: event.coupleNames,
+    link: linkB,
   });
 
   assert.notEqual(msgA, msgB);
-  assert.ok(msgA.startsWith('💍 *Invitation de mariage* 💍'));
-  assert.ok(msgA.includes('Bonjour *Couple Mariam* 🌹,'));
-  assert.ok(
-    msgA.includes(
-      'C’est avec une immense joie que *Moïse Tshisekedi & Florence Nzinga* vous invitent à célébrer leur union ✨',
-    ),
+  assert.equal(
+    msgA,
+    [
+      'Bonjour *Couple Mariam* 🌹,',
+      '',
+      'Ceci est votre invitation au mariage de *Moïse Tshisekedi & Florence Nzinga* 💍',
+      '',
+      'Cliquez sur le lien ci-dessous pour y accéder et confirmer votre présence.',
+      '',
+      '👇👇👇',
+      'https://cayo.example.com/i/cn_aaaaaaaaaaaaaaaaaaaaaaaaaaaa1111?v=v1001',
+    ].join('\n'),
   );
-  assert.ok(msgA.includes('📆 vendredi 27 novembre 2026 à 15h00'));
-  assert.ok(msgA.includes('⛪ Cérémonie : 11h00 · Paroisse Saint-Luc'));
-  assert.ok(msgA.includes('📍 Salle Royale — Commune de Kintambo Ref: Pont Makelele — Kinshasa'));
-  assert.ok(msgA.includes('🪑 Table : *Grâce*'));
-  assert.ok(msgA.includes('👥 Places autorisées : *2 personnes* (Couple · avec Mme Mariam)'));
-  assert.ok(msgA.includes('🎟️ Code d’accès : *MARIAM26*'));
-  assert.ok(
-    msgA.includes(
-      '👉 Ouvrez votre invitation personnelle :\nhttps://cayo.example.com/i/cn_aaaaaaaaaaaaaaaaaaaaaaaaaaaa1111?v=v1001',
-    ),
-  );
-  assert.ok(msgA.endsWith('Nous comptons sur votre présence 🤍'));
-
-  assert.ok(msgB.includes('Bonjour *M. Kabasele* 🌹,'));
-  assert.ok(msgB.includes('🪑 Table : *À attribuer à l’accueil*'));
-  assert.ok(msgB.includes('👥 Places autorisées : *1 personne* (Solo)'));
-  assert.ok(msgB.includes('https://cayo.example.com/i/cn_bbbbbbbbbbbbbbbbbbbbbbbbbbbb2222?v=v1001'));
+  assert.ok(msgB.startsWith('Bonjour *M. Kabasele* 🌹,'));
+  assert.ok(msgB.endsWith('https://cayo.example.com/i/cn_bbbbbbbbbbbbbbbbbbbbbbbbbbbb2222?v=v1001'));
 
   // Quand le marié change la photo, le lien partagé doit changer automatiquement (cache-busting)
   const linkBefore = buildInvitationShareUrl({
@@ -153,33 +145,58 @@ function testPersonalizedWhatsAppMessagesAreUniqueAndCacheBusted() {
 }
 
 function testEventTypeVariantsAndPhoneFormatting() {
-  const galaEvent = makeSampleEvent({
-    eventType: 'GALA',
-    title: 'Gala Cayo 2026',
-    coupleNames: 'Maison Cayo',
+  // Nom d'invité vide ou manquant -> "Bonjour," sans astérisques vides ni undefined
+  const emptyGuestMsg = buildInvitationMessage({
+    guestName: '   ',
+    coupleNames: "Élodie & Jean-Luc d'Or",
+    link: 'https://cayo.example.com/i/cn_cccccccccccccccccccccccccccc3333',
   });
-  const galaMsg = buildPersonalizedWhatsAppInvitationMessage({
-    event: galaEvent,
-    guestName: 'Invité VIP',
-    publicToken: 'cn_cccccccccccccccccccccccccccc3333',
-    shortCode: 'VIP001',
-    invitationType: 'group',
-    maxEntries: 4,
-    tableName: 'Diamant',
-    origin: 'https://cayo.example.com',
-  });
+  assert.ok(emptyGuestMsg.startsWith('Bonjour,\n\n'));
+  assert.equal(emptyGuestMsg.includes('**'), false);
+  assert.equal(emptyGuestMsg.includes('undefined'), false);
+  assert.ok(emptyGuestMsg.includes("*Élodie & Jean-Luc d'Or* 💍"));
+  assert.equal(emptyGuestMsg.includes('&amp;'), false);
 
-  assert.ok(galaMsg.startsWith('✨ *Invitation de Gala* ✨'));
-  assert.ok(galaMsg.includes('*Gala Cayo 2026*'));
-  assert.ok(galaMsg.includes('👥 Places autorisées : *4 personnes* (Groupe / Famille)'));
+  // Noms des mariés ou lien manquants -> bloquer la génération et signaler l'état
+  assert.equal(
+    buildInvitationMessage({
+      guestName: 'Invité VIP',
+      coupleNames: '   ',
+      link: 'https://cayo.example.com/i/cn_cccccccccccccccccccccccccccc3333',
+    }),
+    '',
+  );
+  assert.equal(
+    buildInvitationMessage({
+      guestName: 'Invité VIP',
+      coupleNames: 'Élodie & Jean-Luc',
+      link: '',
+    }),
+    '',
+  );
+  assert.equal(buildInvitationShareUrl({ origin: 'https://cayo.example.com', publicToken: '  ' }), '');
+
+  const missingCoupleReadiness = checkInvitationMessageReadiness({
+    coupleNames: '',
+    link: 'https://cayo.example.com/i/cn_1234',
+  });
+  assert.equal(missingCoupleReadiness.ready, false);
+  assert.equal(missingCoupleReadiness.missingCoupleNames, true);
+  assert.ok(missingCoupleReadiness.reason);
+
+  const missingLinkReadiness = checkInvitationMessageReadiness({
+    coupleNames: 'Élodie & Jean-Luc',
+    link: '',
+  });
+  assert.equal(missingLinkReadiness.ready, false);
+  assert.equal(missingLinkReadiness.missingLink, true);
+  assert.ok(missingLinkReadiness.reason);
 
   assert.equal(normalizeWhatsAppPhone('+243 81 234 56 78'), '243812345678');
   assert.equal(normalizeWhatsAppPhone('00243812345678'), '243812345678');
-  assert.ok(
-    buildWhatsAppShareUrl('+243 81 234 56 78', 'Bonjour').startsWith(
-      'https://wa.me/243812345678?text=',
-    ),
-  );
+  const waUrl = buildWhatsAppShareUrl('+243 81 234 56 78', emptyGuestMsg);
+  assert.ok(waUrl.startsWith('https://wa.me/243812345678?text='));
+  assert.equal(decodeURIComponent(waUrl.split('?text=')[1] ?? ''), emptyGuestMsg);
   assert.ok(buildWhatsAppShareUrl('', 'Bonjour').startsWith('https://wa.me/?text='));
 }
 

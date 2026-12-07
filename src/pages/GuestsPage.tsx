@@ -5,7 +5,6 @@ import {
   Copy,
   Eye,
   ExternalLink,
-  MessageCircle,
   Plus,
   Search,
   Users,
@@ -13,11 +12,13 @@ import {
 } from 'lucide-react';
 import { EventSelectorBar } from '../components/EventSelectorBar';
 import { FeedbackBanner } from '../components/FeedbackBanner';
+import { WhatsAppShareButton } from '../components/WhatsAppShareButton';
 import { useSupabaseRealtimeSync } from '../hooks/useSupabaseRealtimeSync';
 import {
+  buildInvitationMessage,
   buildInvitationShareUrl,
-  buildPersonalizedWhatsAppInvitationMessage,
   buildWhatsAppShareUrl,
+  checkInvitationMessageReadiness,
 } from '../lib/whatsappInvitation';
 import {
   createInvitationWithGuest,
@@ -226,26 +227,27 @@ export const GuestsPage: React.FC = () => {
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const buildGuestPersonalizedMessage = (
+  const coupleNamesMissing = !(currentEvent?.coupleNames ?? '').trim();
+
+  const buildGuestInvitationMessage = (
     guest: GuestRecord,
     inv: InvitationRecord,
-    pub: PublicInvitationRecord | undefined,
-    tableName: string,
-    guestCompanionNames: string[],
-  ): string => {
-    if (!currentEvent) return '';
-    return buildPersonalizedWhatsAppInvitationMessage({
-      event: currentEvent,
-      guestName: guest.fullName,
-      publicToken: inv.publicToken,
-      shortCode: inv.shortCode,
-      invitationType: inv.invitationType,
-      maxEntries: inv.maxEntries,
-      tableName,
-      companionNames:
-        guestCompanionNames.length > 0 ? guestCompanionNames : pub?.companionNames ?? [],
+  ) => {
+    const link = buildInvitationShareUrl({
       origin: window.location.origin,
+      publicToken: inv.publicToken,
+      event: currentEvent,
     });
+    const coupleNames = currentEvent?.coupleNames ?? '';
+    const readiness = checkInvitationMessageReadiness({ coupleNames, link });
+    const message = readiness.ready
+      ? buildInvitationMessage({
+          guestName: guest.fullName,
+          coupleNames,
+          link,
+        })
+      : '';
+    return { message, readiness };
   };
 
   const handleCopyPersonalizedMessage = async (guestId: string, message: string) => {
@@ -432,6 +434,13 @@ export const GuestsPage: React.FC = () => {
             </section>
           )}
 
+          {coupleNamesMissing && (
+            <FeedbackBanner
+              variant="info"
+              message="Noms des mariés manquants : renseignez le champ « Noms des mariés » dans l’événement pour activer l’envoi et la copie du message d’invitation."
+            />
+          )}
+
           {/* Liste des invités */}
           <section className="rounded-xl border border-[#E6E3EE] bg-white overflow-hidden">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#E6E3EE] px-5 py-4">
@@ -501,17 +510,18 @@ export const GuestsPage: React.FC = () => {
                       const selectedDrinks = pub?.selectedDrinks ?? [];
 
                       const resolvedTableName = tbl?.name || inv?.tableName || pub?.tableName || '';
-                      const companionNamesList = guestCompanions.map((c) => c.fullName);
-                      const personalizedMessage = inv
-                        ? buildGuestPersonalizedMessage(
-                            guest,
-                            inv,
-                            pub,
-                            resolvedTableName,
-                            companionNamesList,
-                          )
+                      const { message: personalizedMessage, readiness } = inv
+                        ? buildGuestInvitationMessage(guest, inv)
+                        : {
+                            message: '',
+                            readiness: checkInvitationMessageReadiness({
+                              coupleNames: currentEvent?.coupleNames,
+                              link: '',
+                            }),
+                          };
+                      const whatsappHref = readiness.ready
+                        ? buildWhatsAppShareUrl(guest.phone, personalizedMessage)
                         : '';
-                      const whatsappHref = buildWhatsAppShareUrl(guest.phone, personalizedMessage);
 
                       return (
                         <tr key={guest.id} className="hover:bg-[#F8F7FA]/70">
@@ -560,9 +570,10 @@ export const GuestsPage: React.FC = () => {
                           </td>
                           <td className="px-5 py-3 text-right">
                             {inv && (
-                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-2">
                                 <button
                                   type="button"
+                                  disabled={!readiness.ready}
                                   onClick={() =>
                                     setPreviewMessageModal({
                                       guestName: guest.fullName,
@@ -571,8 +582,11 @@ export const GuestsPage: React.FC = () => {
                                       whatsappHref,
                                     })
                                   }
-                                  title="Voir le message WhatsApp unique de cet invité"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1.5 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer"
+                                  title={
+                                    readiness.reason ||
+                                    'Voir le message WhatsApp unique de cet invité'
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1.5 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                                 >
                                   <Eye className="h-3 w-3" />
                                   <span>Message</span>
@@ -580,14 +594,17 @@ export const GuestsPage: React.FC = () => {
 
                                 <button
                                   type="button"
+                                  disabled={!readiness.ready}
                                   onClick={() =>
                                     void handleCopyPersonalizedMessage(
                                       guest.id,
                                       personalizedMessage,
                                     )
                                   }
-                                  title="Copier le message WhatsApp personnalisé"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1.5 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer"
+                                  title={
+                                    readiness.reason || 'Copier le message WhatsApp personnalisé'
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1.5 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                                 >
                                   {copiedMsgId === guest.id ? (
                                     <Check className="h-3 w-3 text-[#16A34A]" />
@@ -597,15 +614,12 @@ export const GuestsPage: React.FC = () => {
                                   <span>{copiedMsgId === guest.id ? 'Msg copié' : 'Copier msg'}</span>
                                 </button>
 
-                                <a
+                                <WhatsAppShareButton
                                   href={whatsappHref}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-lg bg-[#1F7A4D] px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-[#18603C]"
-                                >
-                                  <MessageCircle className="h-3 w-3" />
-                                  <span>WhatsApp</span>
-                                </a>
+                                  disabled={!readiness.ready}
+                                  disabledReason={readiness.reason ?? undefined}
+                                  title="Envoyer sur WhatsApp"
+                                />
 
                                 <button
                                   type="button"
@@ -689,15 +703,12 @@ export const GuestsPage: React.FC = () => {
                     <Copy className="h-3.5 w-3.5" />
                     <span>Copier le message</span>
                   </button>
-                  <a
+                  <WhatsAppShareButton
                     href={previewMessageModal.whatsappHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#1F7A4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#18603C]"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" />
-                    <span>Envoyer sur WhatsApp</span>
-                  </a>
+                    disabled={!previewMessageModal.message}
+                    size="lg"
+                    title="Envoyer sur WhatsApp"
+                  />
                 </div>
               </div>
             </div>

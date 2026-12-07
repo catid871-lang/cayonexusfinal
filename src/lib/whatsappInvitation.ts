@@ -1,48 +1,17 @@
-import { formatDateLongFr } from './utils';
-import type { CayoEventRecord, EventType, InvitationType } from '../types/domain';
+import type { CayoEventRecord } from '../types/domain';
 
-export interface PersonalizedWhatsAppInvitationInput {
-  event: Pick<
-    CayoEventRecord,
-    | 'title'
-    | 'eventType'
-    | 'coupleNames'
-    | 'eventDate'
-    | 'eventDateLabel'
-    | 'eventTimeLabel'
-    | 'venueName'
-    | 'venueAddress'
-    | 'venueCity'
-    | 'ceremonyTitle'
-    | 'ceremonyTime'
-    | 'ceremonyVenue'
-    | 'ceremonyAddress'
-    | 'receptionTitle'
-    | 'receptionTime'
-    | 'receptionVenue'
-    | 'receptionAddress'
-    | 'coverPhoto'
-    | 'coverImageUrl'
-    | 'coverVersion'
-    | 'updatedAt'
-  >;
-  guestName: string;
-  publicToken: string;
-  shortCode: string;
-  invitationType?: InvitationType;
-  maxEntries: number;
-  tableName?: string | null;
-  companionNames?: string[];
-  origin?: string;
+export interface BuildInvitationMessageInput {
+  guestName?: string | null;
+  coupleNames?: string | null;
+  link?: string | null;
 }
 
-const EVENT_TYPE_HEADER_MAP: Record<EventType, string> = {
-  WEDDING: '💍 *Invitation de mariage* 💍',
-  GALA: '✨ *Invitation de Gala* ✨',
-  CORPORATE: '🏛️ *Invitation Officielle* 🏛️',
-  BIRTHDAY: '🎂 *Invitation d’anniversaire* 🎂',
-  OTHER: '💌 *Invitation personnelle* 💌',
-};
+export interface InvitationMessageReadiness {
+  ready: boolean;
+  missingCoupleNames: boolean;
+  missingLink: boolean;
+  reason: string | null;
+}
 
 function shortDeterministicHash(raw: string): string {
   let hash = 2166136261;
@@ -116,150 +85,81 @@ export function buildInvitationShareUrl(input: {
     Pick<CayoEventRecord, 'coverVersion' | 'coverImageUrl' | 'coverPhoto' | 'updatedAt'>
   >;
 }): string {
+  const cleanToken = (input.publicToken ?? '').trim();
+  if (!cleanToken) return '';
   const resolvedOrigin = resolveShareableAppOrigin(input.origin);
-  const cleanToken = input.publicToken.trim();
   const baseUrl = `${resolvedOrigin}/i/${cleanToken}`;
   const cacheVersion = resolveWhatsAppInvitationCacheVersion(input.event);
   return cacheVersion ? `${baseUrl}?v=${encodeURIComponent(cacheVersion)}` : baseUrl;
 }
 
-function normalizeDateText(rawDateLabel: string | undefined, eventDateIso: string): string {
-  const fromIso = formatDateLongFr(eventDateIso);
-  const candidate = (rawDateLabel ?? '').trim();
-  const base = candidate || (fromIso !== '—' ? fromIso : '');
-  if (!base) return '';
-  return base.replace(/^le\s+/i, '').trim();
+export function checkInvitationMessageReadiness(input: {
+  coupleNames?: string | null;
+  link?: string | null;
+}): InvitationMessageReadiness {
+  const cleanCoupleNames = (input.coupleNames ?? '').trim();
+  const cleanLink = (input.link ?? '').trim();
+  const missingCoupleNames = cleanCoupleNames.length === 0;
+  const missingLink = cleanLink.length === 0;
+
+  if (missingCoupleNames && missingLink) {
+    return {
+      ready: false,
+      missingCoupleNames: true,
+      missingLink: true,
+      reason:
+        'Impossible de préparer le message : les noms des mariés et le lien personnel de l’invité sont manquants.',
+    };
+  }
+
+  if (missingCoupleNames) {
+    return {
+      ready: false,
+      missingCoupleNames: true,
+      missingLink: false,
+      reason:
+        'Renseignez les noms des mariés dans l’événement pour activer l’envoi et la copie du message d’invitation.',
+    };
+  }
+
+  if (missingLink) {
+    return {
+      ready: false,
+      missingCoupleNames: false,
+      missingLink: true,
+      reason: 'Lien personnel d’invitation manquant : impossible d’envoyer le message.',
+    };
+  }
+
+  return {
+    ready: true,
+    missingCoupleNames: false,
+    missingLink: false,
+    reason: null,
+  };
 }
 
-function buildLocationSummary(
-  event: PersonalizedWhatsAppInvitationInput['event'],
-): string {
-  const mainVenue = (event.receptionVenue || event.venueName || '').trim();
-  const mainAddress = (event.receptionAddress || event.venueAddress || '').trim();
-  const city = (event.venueCity || '').trim();
+export function buildInvitationMessage(input: BuildInvitationMessageInput): string {
+  const cleanGuestName = (input.guestName ?? '').trim();
+  const cleanCoupleNames = (input.coupleNames ?? '').trim();
+  const cleanLink = (input.link ?? '').trim();
 
-  const parts: string[] = [];
-  if (mainVenue) parts.push(mainVenue);
-  if (
-    mainAddress &&
-    mainAddress.toLowerCase() !== mainVenue.toLowerCase()
-  ) {
-    parts.push(mainAddress);
+  if (!cleanCoupleNames || !cleanLink) {
+    return '';
   }
-  if (
-    city &&
-    !parts.some((p) => p.toLowerCase().includes(city.toLowerCase()))
-  ) {
-    parts.push(city);
-  }
-  return parts.join(' — ');
-}
 
-function formatAuthorizedPlacesLine(
-  maxEntries: number,
-  invitationType?: InvitationType,
-  companionNames?: string[],
-): string {
-  const safeCount = Math.max(1, Math.round(Number.isFinite(maxEntries) ? maxEntries : 1));
-  const unit = safeCount > 1 ? 'personnes' : 'personne';
-  const typeHint =
-    invitationType === 'couple'
-      ? 'Couple'
-      : invitationType === 'group'
-        ? 'Groupe / Famille'
-        : 'Solo';
+  const greetingLine = cleanGuestName ? `Bonjour *${cleanGuestName}* 🌹,` : 'Bonjour,';
 
-  const cleanCompanions = (companionNames ?? [])
-    .map((c) => c.trim())
-    .filter(Boolean);
-
-  if (cleanCompanions.length > 0) {
-    return `👥 Places autorisées : *${safeCount} ${unit}* (${typeHint} · avec ${cleanCompanions.join(', ')})`;
-  }
-  return `👥 Places autorisées : *${safeCount} ${unit}* (${typeHint})`;
-}
-
-export function buildPersonalizedWhatsAppInvitationMessage(
-  input: PersonalizedWhatsAppInvitationInput,
-): string {
-  const { event } = input;
-  const cleanGuestName = input.guestName.trim() || 'Cher(e) invité(e)';
-  const hostNames = (event.coupleNames || event.title || 'Les organisateurs').trim();
-  const header = EVENT_TYPE_HEADER_MAP[event.eventType] ?? EVENT_TYPE_HEADER_MAP.OTHER;
-
-  const introLine =
-    event.eventType === 'WEDDING'
-      ? `C’est avec une immense joie que *${hostNames}* vous invitent à célébrer leur union ✨`
-      : `C’est avec un immense plaisir que *${hostNames}* vous invitent à partager *${event.title.trim()}* ✨`;
-
-  const dateText = normalizeDateText(event.eventDateLabel, event.eventDate);
-  const timeText = (
-    event.receptionTime ||
-    event.eventTimeLabel ||
-    event.ceremonyTime ||
-    ''
-  ).trim();
-
-  const dateTimeLine = dateText
-    ? timeText
-      ? `📆 ${dateText} à ${timeText}`
-      : `📆 ${dateText}`
-    : timeText
-      ? `📆 À ${timeText}`
-      : '';
-
-  const locationSummary = buildLocationSummary(event);
-  const locationLine = locationSummary ? `📍 ${locationSummary}` : '';
-
-  const ceremonyVenue = (event.ceremonyVenue || '').trim();
-  const ceremonyTime = (event.ceremonyTime || '').trim();
-  const receptionVenue = (event.receptionVenue || event.venueName || '').trim();
-  const hasDistinctCeremony =
-    event.eventType === 'WEDDING' &&
-    Boolean(ceremonyVenue || ceremonyTime) &&
-    (ceremonyVenue.toLowerCase() !== receptionVenue.toLowerCase() ||
-      (ceremonyTime && ceremonyTime !== timeText));
-
-  const ceremonyLine = hasDistinctCeremony
-    ? `⛪ ${event.ceremonyTitle?.trim() || 'Cérémonie'} : ${[ceremonyTime, ceremonyVenue].filter(Boolean).join(' · ')}`
-    : '';
-
-  const cleanTable = (input.tableName ?? '').trim();
-  const tableLine = cleanTable
-    ? `🪑 Table : *${cleanTable}*`
-    : '🪑 Table : *À attribuer à l’accueil*';
-
-  const placesLine = formatAuthorizedPlacesLine(
-    input.maxEntries,
-    input.invitationType,
-    input.companionNames,
-  );
-
-  const cleanCode = input.shortCode.trim();
-  const passLine = cleanCode ? `🎟️ Code d’accès : *${cleanCode}*` : '';
-
-  const invitationUrl = buildInvitationShareUrl({
-    origin: input.origin,
-    publicToken: input.publicToken,
-    event,
-  });
-
-  const lines = [
-    header,
-    `Bonjour *${cleanGuestName}* 🌹,`,
-    introLine,
-    dateTimeLine,
-    ceremonyLine,
-    locationLine,
-    tableLine,
-    placesLine,
-    passLine,
-    '👉 Ouvrez votre invitation personnelle :',
-    invitationUrl,
-    'Nous comptons sur votre présence 🤍',
-  ].filter((line) => line.length > 0);
-
-  return lines.join('\n');
+  return [
+    greetingLine,
+    '',
+    `Ceci est votre invitation au mariage de *${cleanCoupleNames}* 💍`,
+    '',
+    'Cliquez sur le lien ci-dessous pour y accéder et confirmer votre présence.',
+    '',
+    '👇👇👇',
+    cleanLink,
+  ].join('\n');
 }
 
 export function normalizeWhatsAppPhone(rawPhone?: string | null): string {

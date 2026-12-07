@@ -5,23 +5,37 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  Plus,
   QrCode,
   RefreshCw,
   ShieldAlert,
+  Smartphone,
+  Trash2,
   UserCheck,
   XCircle,
 } from 'lucide-react';
 import { EventSelectorBar } from '../components/EventSelectorBar';
 import { FeedbackBanner } from '../components/FeedbackBanner';
+import { useAuth } from '../hooks/useAuth';
 import { useSupabaseRealtimeSync } from '../hooks/useSupabaseRealtimeSync';
+import { readSafeStorageItem, writeSafeStorageItem } from '../lib/supabase/client';
 import { formatDateTimeFr } from '../lib/utils';
 import {
   listEvents,
   listScanLogs,
+  listScannerDevices,
+  registerScannerDevice,
+  revokeScannerDevice,
   validateEntryScan,
   type SmartScanResult,
 } from '../services/studioService';
-import type { CayoEventRecord, ScanLogRecord, ScanOutcome } from '../types/domain';
+import {
+  UserRole,
+  type CayoEventRecord,
+  type ScanLogRecord,
+  type ScanOutcome,
+  type ScannerDeviceRecord,
+} from '../types/domain';
 
 const OUTCOME_LABELS: Record<ScanOutcome, string> = {
   VALID: 'Entrée validée',
@@ -31,10 +45,35 @@ const OUTCOME_LABELS: Record<ScanOutcome, string> = {
   INVALID: 'Invalide',
 };
 
+const DEVICE_STORAGE_PREFIX = 'cayo-nexus:scanner-device:';
+
+function isDeviceExpired(device: ScannerDeviceRecord): boolean {
+  if (device.status === 'expired') return true;
+  if (!device.expiresAt) return false;
+  const ts = new Date(device.expiresAt).getTime();
+  return !Number.isNaN(ts) && ts <= Date.now();
+}
+
+function isDeviceActiveAndValid(device: ScannerDeviceRecord): boolean {
+  return device.status === 'active' && !isDeviceExpired(device);
+}
+
 export const SmartScanPage: React.FC = () => {
+  const { profile } = useAuth();
+  const canManageDevices =
+    profile?.role === UserRole.SUPER_ADMIN || profile?.role === UserRole.EVENT_MANAGER;
+
   const [events, setEvents] = useState<CayoEventRecord[]>([]);
   const [selectedEventId, setSelectedEventId] = useState('');
   const [scanLogs, setScanLogs] = useState<ScanLogRecord[]>([]);
+  const [scannerDevices, setScannerDevices] = useState<ScannerDeviceRecord[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [loadingDevices, setLoadingDevices] = useState(false);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [newDeviceLabel, setNewDeviceLabel] = useState('');
+  const [newDeviceTtlHours, setNewDeviceTtlHours] = useState<string>('24');
+  const [registeringDevice, setRegisteringDevice] = useState(false);
+
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -78,12 +117,42 @@ export const SmartScanPage: React.FC = () => {
     }
   }, []);
 
+  const loadDevices = useCallback(async (eventId: string) => {
+    if (!eventId) return;
+    setLoadingDevices(true);
+    setDeviceError(null);
+    try {
+      const devices = await listScannerDevices(eventId);
+      setScannerDevices(devices);
+      const savedId = readSafeStorageItem(`${DEVICE_STORAGE_PREFIX}${eventId}`) || '';
+      const matchedSaved = devices.find((d) => d.id === savedId);
+      if (matchedSaved) {
+        setSelectedDeviceId(matchedSaved.id);
+      } else {
+        const firstValid = devices.find((d) => isDeviceActiveAndValid(d)) ?? devices[0];
+        const nextId = firstValid?.id ?? '';
+        setSelectedDeviceId(nextId);
+        if (nextId) {
+          writeSafeStorageItem(`${DEVICE_STORAGE_PREFIX}${eventId}`, nextId);
+        }
+      }
+    } catch (err) {
+      setScannerDevices([]);
+      setDeviceError(
+        err instanceof Error ? err.message : 'Impossible de charger les appareils enregistrés.',
+      );
+    } finally {
+      setLoadingDevices(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (selectedEventId) {
       setLastResult(null);
       void loadLogs(selectedEventId);
+      void loadDevices(selectedEventId);
     }
-  }, [selectedEventId, loadLogs]);
+  }, [selectedEventId, loadLogs, loadDevices]);
 
   useSupabaseRealtimeSync({
     channelKey: `smartscan:${selectedEventId || 'none'}`,
@@ -92,9 +161,15 @@ export const SmartScanPage: React.FC = () => {
       ? [
           { table: 'scan_logs', filter: `event_id=eq.${selectedEventId}` },
           { table: 'invitations', filter: `event_id=eq.${selectedEventId}` },
+          { table: 'scanner_devices', filter: `event_id=eq.${selectedEventId}` },
         ]
       : [],
-    onSync: () => loadLogs(selectedEventId),
+    onSync: (changedTables) => {
+      if (changedTables.includes('scanner_devices')) {
+        void loadDevices(selectedEventId);
+      }
+      return loadLogs(selectedEventId);
+    },
   });
 
   const stopCamera = useCallback(() => {
@@ -137,6 +212,7 @@ export const SmartScanPage: React.FC = () => {
         const result = await validateEntryScan({
           eventId: selectedEventId,
           rawCodeOrToken: trimmed,
+          scannerDeviceId: selectedDeviceId || undefined,
         });
         setLastResult(result);
         await loadLogs(selectedEventId);
@@ -147,8 +223,58 @@ export const SmartScanPage: React.FC = () => {
         busyScanRef.current = false;
       }
     },
-    [selectedEventId, loadLogs],
+    [selectedEventId, selectedDeviceId, loadLogs],
   );
+
+  const handleSelectDevice = (deviceId: string) => {
+    setSelectedDeviceId(deviceId);
+    if (selectedEventId) {
+      writeSafeStorageItem(`${DEVICE_STORAGE_PREFIX}${selectedEventId}`, deviceId);
+    }
+  };
+
+  const handleRegisterDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEventId) return;
+    setRegisteringDevice(true);
+    setDeviceError(null);
+    try {
+      const ttlHours = Number(newDeviceTtlHours);
+      const expiresAtIso =
+        Number.isFinite(ttlHours) && ttlHours > 0
+          ? new Date(Date.now() + ttlHours * 3600 * 1000).toISOString()
+          : null;
+
+      const created = await registerScannerDevice({
+        eventId: selectedEventId,
+        label: newDeviceLabel.trim() || `Poste ${profile?.displayName || 'Smart Scan'}`,
+        userUid: profile?.uid,
+        expiresAtIso,
+      });
+      setNewDeviceLabel('');
+      await loadDevices(selectedEventId);
+      handleSelectDevice(created.id);
+    } catch (err) {
+      setDeviceError(
+        err instanceof Error ? err.message : 'Impossible d’enregistrer cet appareil.',
+      );
+    } finally {
+      setRegisteringDevice(false);
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    if (!selectedEventId) return;
+    setDeviceError(null);
+    try {
+      await revokeScannerDevice(deviceId, selectedEventId);
+      await loadDevices(selectedEventId);
+    } catch (err) {
+      setDeviceError(
+        err instanceof Error ? err.message : 'Impossible de révoquer cet appareil.',
+      );
+    }
+  };
 
   const startCamera = async () => {
     setCameraError(null);
@@ -357,6 +483,151 @@ export const SmartScanPage: React.FC = () => {
             </form>
 
             {lastResult && renderOutcomeCard(lastResult)}
+
+            {/* Terminal Smart Scan (public.scanner_devices) */}
+            <div className="rounded-xl border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="h-4 w-4 text-[#6B35C4]" />
+                  <span className="text-xs font-semibold text-[#111115]">
+                    Appareil Smart Scan ({scannerDevices.length})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadDevices(selectedEventId)}
+                  disabled={loadingDevices}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B35C4] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingDevices ? 'animate-spin' : ''}`} />
+                  <span>Actualiser</span>
+                </button>
+              </div>
+
+              {deviceError && (
+                <FeedbackBanner
+                  variant="error"
+                  message={deviceError}
+                  onDismiss={() => setDeviceError(null)}
+                />
+              )}
+
+              {scannerDevices.length === 0 ? (
+                <p className="text-xs text-[#5A5766]">
+                  Aucun terminal enregistré dans <span className="font-mono">scanner_devices</span>{' '}
+                  pour cet événement.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <label
+                    htmlFor="scanner-device-select"
+                    className="block text-[11px] font-medium text-[#5A5766]"
+                  >
+                    Terminal transmis dans <span className="font-mono">p_scanner_device_id</span>
+                  </label>
+                  <select
+                    id="scanner-device-select"
+                    value={selectedDeviceId}
+                    onChange={(e) => handleSelectDevice(e.target.value)}
+                    className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs text-[#111115] focus:outline-none focus:border-[#6B35C4]"
+                  >
+                    <option value="">Aucun appareil sélectionné (null)</option>
+                    {scannerDevices.map((dev) => {
+                      const expired = isDeviceExpired(dev);
+                      const statusTag =
+                        dev.status === 'revoked'
+                          ? 'RÉVOQUÉ'
+                          : expired
+                            ? 'EXPIRÉ'
+                            : dev.status === 'disabled'
+                              ? 'DÉSACTIVÉ'
+                              : 'ACTIF';
+                      return (
+                        <option key={dev.id} value={dev.id}>
+                          {dev.label} [{statusTag}] ({dev.id.slice(0, 8)}…)
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  {(() => {
+                    const activeDev = scannerDevices.find((d) => d.id === selectedDeviceId);
+                    if (!activeDev) return null;
+                    const expired = isDeviceExpired(activeDev);
+                    const valid = isDeviceActiveAndValid(activeDev);
+                    return (
+                      <div className="rounded-lg border border-[#E6E3EE] bg-white p-2.5 text-[11px] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`font-semibold ${
+                              valid ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                            }`}
+                          >
+                            Statut : {activeDev.status === 'revoked' ? 'Révoqué' : expired ? 'Expiré' : activeDev.status}
+                          </span>
+                          {canManageDevices && activeDev.status === 'active' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeDevice(activeDev.id)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#DC2626] hover:underline cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Révoquer</span>
+                            </button>
+                          )}
+                        </div>
+                        <p className="font-mono text-[#5A5766] truncate">ID : {activeDev.id}</p>
+                        {activeDev.userUid && (
+                          <p className="font-mono text-[#5A5766] truncate">
+                            Utilisateur : {activeDev.userUid}
+                          </p>
+                        )}
+                        <p className="text-[#5A5766]">
+                          Expiration :{' '}
+                          {activeDev.expiresAt ? formatDateTimeFr(activeDev.expiresAt) : 'Aucune'}
+                        </p>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {canManageDevices && (
+                <form onSubmit={(e) => void handleRegisterDevice(e)} className="pt-2 border-t border-[#E6E3EE] space-y-2">
+                  <p className="text-[11px] font-medium text-[#111115]">
+                    Enregistrer un terminal pour cet événement
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={newDeviceLabel}
+                      onChange={(e) => setNewDeviceLabel(e.target.value)}
+                      placeholder="Nom du poste (ex. Entrée VIP)"
+                      className="flex-1 min-h-[36px] rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6B35C4]"
+                    />
+                    <select
+                      value={newDeviceTtlHours}
+                      onChange={(e) => setNewDeviceTtlHours(e.target.value)}
+                      aria-label="Durée de validité de l’appareil"
+                      className="min-h-[36px] rounded-lg border border-[#E6E3EE] bg-white px-2.5 py-1 text-xs focus:outline-none focus:border-[#6B35C4]"
+                    >
+                      <option value="24">Valide 24 h</option>
+                      <option value="168">Valide 7 j</option>
+                      <option value="720">Valide 30 j</option>
+                      <option value="0">Sans expiration</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={registeringDevice}
+                      className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-[#6B35C4] px-3 py-1 text-xs font-medium text-white hover:bg-[#5828A8] cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{registeringDevice ? 'Ajout...' : 'Enregistrer'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
 
             <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-3.5 flex items-start gap-2.5 text-xs text-[#5A5766]">
               <ShieldAlert className="h-4 w-4 text-[#6B35C4] shrink-0 mt-0.5" />

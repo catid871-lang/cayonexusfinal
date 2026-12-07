@@ -12,7 +12,6 @@ import {
   Gift,
   ImagePlus,
   Mail,
-  MessageCircle,
   Monitor,
   Music,
   Palette,
@@ -31,6 +30,7 @@ import {
 } from 'lucide-react';
 import { EventSelectorBar } from '../components/EventSelectorBar';
 import { FeedbackBanner } from '../components/FeedbackBanner';
+import { WhatsAppShareButton } from '../components/WhatsAppShareButton';
 import { InvitationTemplateDispatcher } from '../components/invitation/InvitationTemplateDispatcher';
 import {
   INVITATION_TEMPLATES,
@@ -40,9 +40,10 @@ import { useSupabaseRealtimeSync } from '../hooks/useSupabaseRealtimeSync';
 import { readSafeStorageItem, writeSafeStorageItem } from '../lib/supabase/client';
 import { formatDateLongFr } from '../lib/utils';
 import {
+  buildInvitationMessage,
   buildInvitationShareUrl,
-  buildPersonalizedWhatsAppInvitationMessage,
   buildWhatsAppShareUrl,
+  checkInvitationMessageReadiness,
 } from '../lib/whatsappInvitation';
 import {
   ALLOWED_AUDIO_INPUT_ACCEPT,
@@ -68,7 +69,6 @@ import {
   createProgramItem,
   deleteDrinkOption,
   deleteProgramItem,
-  listCompanionsByEvent,
   listDrinkOptions,
   listEvents,
   listGuestsByEvent,
@@ -82,7 +82,6 @@ import {
 import {
   RSVP_STATUS_LABELS,
   type CayoEventRecord,
-  type CompanionRecord,
   type DrinkCategory,
   type DrinkOptionRecord,
   type EventMediaCategory,
@@ -173,7 +172,6 @@ export const InvitationsPage: React.FC = () => {
   const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
   const [publicInvitations, setPublicInvitations] = useState<PublicInvitationRecord[]>([]);
   const [guests, setGuests] = useState<GuestRecord[]>([]);
-  const [companions, setCompanions] = useState<CompanionRecord[]>([]);
   const [selectedPreviewToken, setSelectedPreviewToken] = useState<string>('');
   const [programItems, setProgramItems] = useState<ProgramItemRecord[]>([]);
   const [drinks, setDrinks] = useState<DrinkOptionRecord[]>([]);
@@ -320,18 +318,16 @@ export const InvitationsPage: React.FC = () => {
   const loadEventSubData = async (eventId: string) => {
     if (!eventId) return;
     try {
-      const [invList, pubList, progList, drkList, guestList, compList] = await Promise.all([
+      const [invList, pubList, progList, drkList, guestList] = await Promise.all([
         listInvitationsByEvent(eventId).catch(() => [] as InvitationRecord[]),
         listPublicInvitationsByEvent(eventId).catch(() => [] as PublicInvitationRecord[]),
         listProgramItems(eventId).catch(() => [] as ProgramItemRecord[]),
         listDrinkOptions(eventId).catch(() => [] as DrinkOptionRecord[]),
         listGuestsByEvent(eventId).catch(() => [] as GuestRecord[]),
-        listCompanionsByEvent(eventId).catch(() => [] as CompanionRecord[]),
       ]);
       setInvitations(invList);
       setPublicInvitations(pubList);
       setGuests(guestList);
-      setCompanions(compList);
       setSelectedPreviewToken((prev) =>
         pubList.some((p) => p.publicToken === prev)
           ? prev
@@ -2891,6 +2887,13 @@ export const InvitationsPage: React.FC = () => {
                 </div>
               </div>
 
+              {!(currentEvent.coupleNames ?? '').trim() && (
+                <div className="border-b border-[#E6E3EE] bg-[#F3EEFC]/60 px-5 py-3 text-xs text-[#4E2396]">
+                  Noms des mariés manquants : renseignez le champ « Noms des mariés » dans l’éditeur
+                  d’invitation pour activer l’envoi et la copie du message WhatsApp.
+                </div>
+              )}
+
               {invitations.length === 0 ? (
                 <div className="p-10 text-center space-y-3">
                   <p className="text-xs text-[#5A5766]">
@@ -2929,30 +2932,30 @@ export const InvitationsPage: React.FC = () => {
                         const matchedPub = publicInvitations.find(
                           (p) => p.publicToken === inv.publicToken,
                         );
-                        const guestCompanions = companions
-                          .filter((c) => c.invitationId === inv.id)
-                          .map((c) => c.fullName);
                         const resolvedTableName =
                           matchedPub?.tableName || inv.tableName || '';
                         const effRsvp = matchedPub?.rsvpStatus ?? inv.rsvpStatus;
-                        const personalizedMessage = buildPersonalizedWhatsAppInvitationMessage({
-                          event: currentEvent,
-                          guestName: inv.guestName || matchedGuest?.fullName || 'Invité',
-                          publicToken: inv.publicToken,
-                          shortCode: inv.shortCode,
-                          invitationType: inv.invitationType,
-                          maxEntries: inv.maxEntries,
-                          tableName: resolvedTableName,
-                          companionNames:
-                            guestCompanions.length > 0
-                              ? guestCompanions
-                              : matchedPub?.companionNames ?? [],
+                        const invitationLink = buildInvitationShareUrl({
                           origin: window.location.origin,
+                          publicToken: inv.publicToken,
+                          event: currentEvent,
                         });
-                        const whatsappHref = buildWhatsAppShareUrl(
-                          matchedGuest?.phone,
-                          personalizedMessage,
-                        );
+                        const coupleNamesValue = currentEvent.coupleNames ?? '';
+                        const readiness = checkInvitationMessageReadiness({
+                          coupleNames: coupleNamesValue,
+                          link: invitationLink,
+                        });
+                        const rawGuestName = inv.guestName || matchedGuest?.fullName || '';
+                        const personalizedMessage = readiness.ready
+                          ? buildInvitationMessage({
+                              guestName: rawGuestName,
+                              coupleNames: coupleNamesValue,
+                              link: invitationLink,
+                            })
+                          : '';
+                        const whatsappHref = readiness.ready
+                          ? buildWhatsAppShareUrl(matchedGuest?.phone, personalizedMessage)
+                          : '';
 
                         return (
                           <tr key={inv.id} className="hover:bg-[#F8F7FA]/70 transition-colors">
@@ -3005,9 +3008,10 @@ export const InvitationsPage: React.FC = () => {
                               </span>
                             </td>
                             <td className="px-5 py-3 text-right">
-                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-2">
                                 <button
                                   type="button"
+                                  disabled={!readiness.ready}
                                   onClick={() =>
                                     setPreviewMessageModal({
                                       guestName: inv.guestName || 'Invité',
@@ -3016,8 +3020,8 @@ export const InvitationsPage: React.FC = () => {
                                       whatsappHref,
                                     })
                                   }
-                                  title="Voir le message WhatsApp unique"
-                                  className="inline-flex items-center gap-1 rounded border border-[#E6E3EE] bg-white px-2 py-1 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer whitespace-nowrap"
+                                  title={readiness.reason || 'Voir le message WhatsApp unique'}
+                                  className="inline-flex items-center gap-1 rounded border border-[#E6E3EE] bg-white px-2 py-1 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                                 >
                                   <Eye className="h-3 w-3" />
                                   <span>Message</span>
@@ -3025,14 +3029,15 @@ export const InvitationsPage: React.FC = () => {
 
                                 <button
                                   type="button"
+                                  disabled={!readiness.ready}
                                   onClick={() =>
                                     void handleCopyPersonalizedMessage(
                                       inv.id,
                                       personalizedMessage,
                                     )
                                   }
-                                  title="Copier le message WhatsApp unique"
-                                  className="inline-flex items-center gap-1 rounded border border-[#E6E3EE] bg-white px-2 py-1 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer whitespace-nowrap"
+                                  title={readiness.reason || 'Copier le message WhatsApp unique'}
+                                  className="inline-flex items-center gap-1 rounded border border-[#E6E3EE] bg-white px-2 py-1 text-[11px] font-medium hover:border-[#6B35C4] cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                                 >
                                   {copiedMsgId === inv.id ? (
                                     <Check className="h-3 w-3 text-[#16A34A]" />
@@ -3042,15 +3047,12 @@ export const InvitationsPage: React.FC = () => {
                                   <span>{copiedMsgId === inv.id ? 'Copié' : 'Copier msg'}</span>
                                 </button>
 
-                                <a
+                                <WhatsAppShareButton
                                   href={whatsappHref}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 rounded bg-[#1F7A4D] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#18603C] whitespace-nowrap"
-                                >
-                                  <MessageCircle className="h-3 w-3" />
-                                  <span>WhatsApp</span>
-                                </a>
+                                  disabled={!readiness.ready}
+                                  disabledReason={readiness.reason ?? undefined}
+                                  title="Envoyer sur WhatsApp"
+                                />
 
                                 <button
                                   type="button"
@@ -3165,15 +3167,12 @@ export const InvitationsPage: React.FC = () => {
                     <Copy className="h-3.5 w-3.5" />
                     <span>Copier le message</span>
                   </button>
-                  <a
+                  <WhatsAppShareButton
                     href={previewMessageModal.whatsappHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#1F7A4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#18603C] whitespace-nowrap"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" />
-                    <span>Envoyer sur WhatsApp</span>
-                  </a>
+                    disabled={!previewMessageModal.message}
+                    size="lg"
+                    title="Envoyer sur WhatsApp"
+                  />
                 </div>
               </div>
             </div>

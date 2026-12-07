@@ -327,6 +327,18 @@ export interface GuestbookMessageRecord {
 
 export type ScanOutcome = 'VALID' | 'PARTIAL_ENTRY' | 'ALREADY_USED' | 'INVALID' | 'REVOKED';
 
+export type ScannerDeviceStatus = 'active' | 'revoked' | 'disabled' | 'expired';
+
+export interface ScannerDeviceRecord {
+  id: string;
+  eventId: string;
+  userUid: string;
+  label: string;
+  status: ScannerDeviceStatus;
+  expiresAt: string | null;
+  createdAt: string | null;
+}
+
 export interface ScanLogRecord {
   id: string;
   eventId: string;

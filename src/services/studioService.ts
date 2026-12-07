@@ -56,6 +56,8 @@ import {
   type RsvpStatus,
   type ScanLogRecord,
   type ScanOutcome,
+  type ScannerDeviceRecord,
+  type ScannerDeviceStatus,
   type SeatingTableRecord,
   type StaffInvitationRecord,
   type StaffRole,
@@ -1949,8 +1951,130 @@ export async function toggleGuestbookVisibility(
 }
 
 // ---------------------------------------------------------------------------
-// 9. SMART SCAN (VALIDATION CONCURRENTIELLE & JOURNAL IMMUABLE) — SUPABASE
+// 9. SMART SCAN (TERMINAUX, VALIDATION CONCURRENTIELLE & JOURNAL IMMUABLE) — SUPABASE
 // ---------------------------------------------------------------------------
+function mapSupabaseScannerDeviceRow(row: Record<string, unknown>): ScannerDeviceRecord {
+  const rawStatus = String(row.status ?? 'active').trim().toLowerCase();
+  const status: ScannerDeviceStatus =
+    rawStatus === 'revoked'
+      ? 'revoked'
+      : rawStatus === 'disabled'
+        ? 'disabled'
+        : rawStatus === 'expired'
+          ? 'expired'
+          : 'active';
+
+  const userUid = String(
+    row.user_uid ?? row.assigned_user_uid ?? row.staff_uid ?? row.created_by ?? '',
+  ).trim();
+
+  return {
+    id: String(row.id ?? ''),
+    eventId: String(row.event_id ?? ''),
+    userUid,
+    label: String(row.label ?? row.device_name ?? 'Terminal Smart Scan').trim(),
+    status,
+    expiresAt: formatTimestamp(row.expires_at),
+    createdAt: formatTimestamp(row.created_at),
+  };
+}
+
+export async function listScannerDevices(eventId: string): Promise<ScannerDeviceRecord[]> {
+  const { supabase } = await requireSupabaseAuthContext();
+  const { data, error } = await supabase
+    .from('scanner_devices')
+    .select('*')
+    .eq('event_id', eventId)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    throw new Error(
+      formatSupabaseDbError(error, 'Impossible de charger les appareils Smart Scan'),
+    );
+  }
+
+  return (data ?? []).map((row) => mapSupabaseScannerDeviceRow(row as Record<string, unknown>));
+}
+
+export async function registerScannerDevice(input: {
+  eventId: string;
+  label: string;
+  userUid?: string;
+  expiresAtIso?: string | null;
+}): Promise<ScannerDeviceRecord> {
+  const { supabase, uid } = await requireSupabaseAuthContext();
+  const cleanLabel = input.label.trim().slice(0, 100) || 'Terminal Entrée';
+  const targetUserUid = isUuid(input.userUid) ? input.userUid : uid;
+
+  const candidatePayloads: Array<Record<string, unknown>> = [
+    {
+      event_id: input.eventId,
+      user_uid: targetUserUid,
+      label: cleanLabel,
+      status: 'active',
+      expires_at: input.expiresAtIso ?? null,
+    },
+    {
+      event_id: input.eventId,
+      assigned_user_uid: targetUserUid,
+      label: cleanLabel,
+      status: 'active',
+      expires_at: input.expiresAtIso ?? null,
+    },
+    {
+      event_id: input.eventId,
+      label: cleanLabel,
+      status: 'active',
+      expires_at: input.expiresAtIso ?? null,
+    },
+  ];
+
+  let lastError: SupabaseDbErrorShape | null = null;
+  for (const payload of candidatePayloads) {
+    const { data, error } = await supabase
+      .from('scanner_devices')
+      .insert(payload)
+      .select('*')
+      .single();
+
+    if (!error && data) {
+      return mapSupabaseScannerDeviceRow(data as Record<string, unknown>);
+    }
+
+    lastError = error;
+    const code = String(error?.code ?? '');
+    const msg = String(error?.message ?? '').toLowerCase();
+    const isUnknownCol =
+      code === '42703' ||
+      code === 'PGRST204' ||
+      msg.includes('user_uid') ||
+      msg.includes('assigned_user_uid');
+
+    if (!isUnknownCol) {
+      break;
+    }
+  }
+
+  throw new Error(
+    formatSupabaseDbError(lastError ?? {}, 'Impossible d’enregistrer cet appareil scanner'),
+  );
+}
+
+export async function revokeScannerDevice(deviceId: string, eventId: string): Promise<void> {
+  const { supabase } = await requireSupabaseAuthContext();
+  const { error } = await supabase
+    .from('scanner_devices')
+    .update({ status: 'revoked' })
+    .eq('id', deviceId)
+    .eq('event_id', eventId);
+
+  if (error) {
+    throw new Error(
+      formatSupabaseDbError(error, 'Impossible de révoquer cet appareil scanner'),
+    );
+  }
+}
+
 export interface SmartScanResult {
   outcome: ScanOutcome;
   message: string;
