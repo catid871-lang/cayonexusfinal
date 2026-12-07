@@ -36,6 +36,10 @@ import {
   INVITATION_TEMPLATES,
   sanitizeInvitationTemplateKey,
 } from '../components/invitation/invitationTemplates';
+import {
+  getTemplateEditorSchema,
+  type StudioEditorSectionKey,
+} from '../components/invitation/templateEditorSchemas';
 import { useSupabaseRealtimeSync } from '../hooks/useSupabaseRealtimeSync';
 import { readSafeStorageItem, writeSafeStorageItem } from '../lib/supabase/client';
 import { formatDateLongFr } from '../lib/utils';
@@ -95,24 +99,24 @@ import {
   type PublicInvitationRecord,
 } from '../types/domain';
 
-type EditorSectionKey =
-  | 'all'
-  | 'couverture'
-  | 'accueil'
-  | 'soiree'
-  | 'rsvp_boissons'
-  | 'livredor_merci'
-  | 'style';
+type EditorSectionKey = StudioEditorSectionKey;
 
-const SECTION_TABS: Array<{ id: EditorSectionKey; label: string }> = [
-  { id: 'all', label: 'Tout' },
-  { id: 'couverture', label: '1. Couverture & Médias' },
-  { id: 'accueil', label: '2. Accueil & Carrousel' },
-  { id: 'soiree', label: '3. Soirée & Lieux' },
-  { id: 'rsvp_boissons', label: '4. Table, RSVP & Boissons' },
-  { id: 'livredor_merci', label: '5. Livre d’or & Merci' },
-  { id: 'style', label: '6. Style & Couleurs' },
-];
+const ModelExactCopyNotice: React.FC<{ label: string; lines: string[] }> = ({ label, lines }) => {
+  if (lines.length === 0) return null;
+  return (
+    <div className="rounded-lg border border-[#6B35C4]/20 bg-[#F8F6FC] px-3.5 py-2.5 space-y-1">
+      <p className="text-[11px] font-semibold text-[#4E2396]">{label} :</p>
+      <ul className="space-y-0.5 text-[11px] text-[#3F3A4B] leading-snug">
+        {lines.map((line) => (
+          <li key={line} className="flex items-start gap-1.5">
+            <span className="mt-1 h-1 w-1 rounded-full bg-[#6B35C4] shrink-0" aria-hidden="true" />
+            <span>{line}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
 
 const DEFAULT_CUSTOM_COLORS_PREVIEW: Record<
   InvitationThemeVariant,
@@ -1188,6 +1192,8 @@ export const InvitationsPage: React.FC = () => {
     });
   }, [invitations, publicInvitations, guests, linkSearch, linkFilter]);
 
+  const editorSchema = useMemo(() => getTemplateEditorSchema(templateKey), [templateKey]);
+
   const showSection = (key: Exclude<EditorSectionKey, 'all'>) =>
     activeSection === 'all' || activeSection === key;
 
@@ -1220,13 +1226,13 @@ export const InvitationsPage: React.FC = () => {
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-xs font-medium text-[#6B35C4]">
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                  <span>Studio des invitations digitales</span>
+                  <span>Studio des invitations digitales · {editorSchema.templateLabel}</span>
                 </div>
                 <h2 className="mt-1 text-lg font-semibold text-[#111115] truncate">
                   {coupleNames || currentEvent.title}
                 </h2>
                 <p className="text-xs text-[#5A5766]">
-                  Chaque bloc ci-dessous correspond directement aux sections affichées sur le carton numérique public.
+                  {editorSchema.studioSubtitle}
                 </p>
               </div>
 
@@ -1321,9 +1327,9 @@ export const InvitationsPage: React.FC = () => {
                 onSubmit={(e) => void handleSaveDesign(e)}
                 className={`${previewDevice === 'desktop' ? 'xl:col-span-6' : 'xl:col-span-7'} rounded-xl border border-[#E6E3EE] bg-white overflow-hidden`}
               >
-                {/* Navigation par modules alignés sur les 8 sections */}
+                {/* Navigation par modules alignés sur le modèle sélectionné */}
                 <div className="border-b border-[#E6E3EE] bg-[#F8F7FA] px-4 py-3 flex items-center gap-1.5 overflow-x-auto">
-                  {SECTION_TABS.map((sec) => (
+                  {editorSchema.tabs.map((sec) => (
                     <button
                       key={sec.id}
                       type="button"
@@ -1489,51 +1495,56 @@ export const InvitationsPage: React.FC = () => {
                 </div>
 
                 <div className="p-6 space-y-6">
-                  {/* 1. COUVERTURE, ARRIÈRE-PLAN FIXE & MUSIQUE */}
+                  {/* 1. COUVERTURE / HERO, ARRIÈRE-PLAN FIXE & MUSIQUE */}
                   {showSection('couverture') && (
                     <section className="space-y-4">
                       <div>
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B35C4]">
-                          1. Couverture, Fond fixe &amp; Musique (Section 1)
+                          {editorSchema.sections.couverture.heading}
                         </h3>
                         <p className="text-[11px] text-[#5A5766] mt-0.5">
-                          Écran d’ouverture animé en arche, fond statique plein écran, date, WhatsApp flottant et audio optionnel.
+                          {editorSchema.sections.couverture.description}
                         </p>
                       </div>
+
+                      <ModelExactCopyNotice
+                        label={editorSchema.sections.couverture.exactCopyLabel}
+                        lines={editorSchema.sections.couverture.exactCopyLines}
+                      />
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-medium text-[#111115] mb-1">
-                            Noms affichés sur la couverture &amp; « Merci »
+                            {editorSchema.sections.couverture.coupleNamesLabel}
                           </label>
                           <input
                             type="text"
                             value={coupleNames}
                             onChange={(e) => setCoupleNames(e.target.value)}
-                            placeholder="ex. Bénédicte MBUYI & Henock KALONJI"
+                            placeholder={editorSchema.sections.couverture.coupleNamesPlaceholder}
                             className="w-full min-h-[40px] rounded-lg border border-[#E6E3EE] px-3 py-2 text-sm focus:outline-none focus:border-[#6B35C4]"
                           />
                           <p className="mt-1 text-[11px] text-[#757184]">
-                            Prénom NOM &amp; Prénom NOM (séparés en escalier).
+                            {editorSchema.sections.couverture.coupleNamesHint}
                           </p>
                         </div>
 
                         <div>
                           <label className="block text-xs font-medium text-[#111115] mb-1">
-                            Date affichée (Couverture &amp; « Merci »)
+                            {editorSchema.sections.couverture.dateLabel}
                           </label>
                           <input
                             type="text"
                             value={eventDateLabel}
                             onChange={(e) => setEventDateLabel(e.target.value)}
-                            placeholder="ex. Le 02 Août 2026"
+                            placeholder={editorSchema.sections.couverture.datePlaceholder}
                             className="w-full min-h-[40px] rounded-lg border border-[#E6E3EE] px-3 py-2 text-sm focus:outline-none focus:border-[#6B35C4]"
                           />
                         </div>
 
                         <div className="sm:col-span-2">
                           <label className="block text-xs font-medium text-[#111115] mb-1">
-                            Numéro WhatsApp protocole (bouton flottant permanent)
+                            {editorSchema.sections.couverture.whatsappLabel}
                           </label>
                           <input
                             type="text"
@@ -1542,41 +1553,22 @@ export const InvitationsPage: React.FC = () => {
                             placeholder="+243 81 000 0000"
                             className="w-full min-h-[40px] rounded-lg border border-[#E6E3EE] px-3 py-2 text-sm focus:outline-none focus:border-[#6B35C4]"
                           />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-[#111115] mb-1">
-                            Tenue / Dress Code (optionnel)
-                          </label>
-                          <input
-                            type="text"
-                            value={dressCodeTitle}
-                            onChange={(e) => setDressCodeTitle(e.target.value)}
-                            placeholder="ex. Chic & élégant"
-                            className="w-full min-h-[40px] rounded-lg border border-[#E6E3EE] px-3 py-2 text-sm focus:outline-none focus:border-[#6B35C4]"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-[#111115] mb-1">
-                            Couleurs / Précision Dress Code (optionnel)
-                          </label>
-                          <input
-                            type="text"
-                            value={dressCodePalette}
-                            onChange={(e) => setDressCodePalette(e.target.value)}
-                            placeholder="ex. Chocolat · orange · touche dorée"
-                            className="w-full min-h-[40px] rounded-lg border border-[#E6E3EE] px-3 py-2 text-sm focus:outline-none focus:border-[#6B35C4]"
-                          />
+                          <p className="mt-1 text-[11px] text-[#757184]">
+                            {editorSchema.sections.couverture.whatsappHint}
+                          </p>
                         </div>
                       </div>
 
-                      {/* Photo de couverture + Arrière-plan fixe */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {/* Photo de couverture + Arrière-plan fixe (selon modèle) */}
+                      <div
+                        className={`grid grid-cols-1 ${
+                          editorSchema.features.showFixedBackground ? 'sm:grid-cols-2' : ''
+                        } gap-4`}
+                      >
                         <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-3.5 space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-medium text-[#111115]">
-                              Photo de couverture (arche &amp; OG)
+                              {editorSchema.sections.couverture.coverPhotoTitle}
                             </span>
                             <label
                               className={`inline-flex items-center gap-1 rounded-md border border-[#E6E3EE] bg-white px-2.5 py-1 text-[11px] font-medium hover:border-[#6B35C4] whitespace-nowrap ${
@@ -1624,66 +1616,68 @@ export const InvitationsPage: React.FC = () => {
                             </div>
                           ) : (
                             <p className="text-[11px] text-[#5A5766]">
-                              Apparaît dans l’arche d’ouverture et sur l’aperçu WhatsApp (JPEG, PNG, WebP · max 10 Mo).
+                              {editorSchema.sections.couverture.coverPhotoEmptyHint}
                             </p>
                           )}
                         </div>
 
-                        <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-3.5 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-medium text-[#111115]">
-                              Arrière-plan fixe (immobile)
-                            </span>
-                            <label
-                              className={`inline-flex items-center gap-1 rounded-md border border-[#E6E3EE] bg-white px-2.5 py-1 text-[11px] font-medium hover:border-[#6B35C4] whitespace-nowrap ${
-                                uploadingCategory !== null ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
-                              }`}
-                            >
-                              <ImagePlus className="h-3 w-3 text-[#6B35C4]" />
-                              <span>
-                                {uploadingCategory === 'background'
-                                  ? 'Envoi...'
-                                  : backgroundImagePath
-                                    ? 'Changer'
-                                    : 'Choisir'}
+                        {editorSchema.features.showFixedBackground && (
+                          <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-3.5 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-[#111115]">
+                                Arrière-plan fixe (immobile)
                               </span>
-                              <input
-                                type="file"
-                                accept={ALLOWED_IMAGE_INPUT_ACCEPT}
-                                disabled={uploadingCategory !== null}
-                                onChange={(e) => void handleSingleCategoryUpload(e, 'background')}
-                                className="sr-only"
-                              />
-                            </label>
-                          </div>
-                          {backgroundImagePath ? (
-                            <div className="relative h-28 w-24 mx-auto rounded-lg overflow-hidden border border-[#E6E3EE] bg-white flex items-center justify-center">
-                              {resolveMediaPreviewUrl(backgroundImagePath) ? (
-                                <img
-                                  src={resolveMediaPreviewUrl(backgroundImagePath)}
-                                  alt="Arrière-plan fixe"
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover object-center"
-                                />
-                              ) : (
-                                <ImagePlus className="h-5 w-5 text-[#8E899B]" />
-                              )}
-                              <button
-                                type="button"
-                                disabled={uploadingCategory !== null}
-                                onClick={() => void handleRemoveSingleCategory('background')}
-                                aria-label="Retirer l’image d’arrière-plan"
-                                className="absolute bottom-1 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-[#DC2626] cursor-pointer disabled:opacity-50"
+                              <label
+                                className={`inline-flex items-center gap-1 rounded-md border border-[#E6E3EE] bg-white px-2.5 py-1 text-[11px] font-medium hover:border-[#6B35C4] whitespace-nowrap ${
+                                  uploadingCategory !== null ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                                }`}
                               >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
+                                <ImagePlus className="h-3 w-3 text-[#6B35C4]" />
+                                <span>
+                                  {uploadingCategory === 'background'
+                                    ? 'Envoi...'
+                                    : backgroundImagePath
+                                      ? 'Changer'
+                                      : 'Choisir'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept={ALLOWED_IMAGE_INPUT_ACCEPT}
+                                  disabled={uploadingCategory !== null}
+                                  onChange={(e) => void handleSingleCategoryUpload(e, 'background')}
+                                  className="sr-only"
+                                />
+                              </label>
                             </div>
-                          ) : (
-                            <p className="text-[11px] text-[#5A5766]">
-                              Reste fixe derrière toutes les cartes translucides pendant le défilement.
-                            </p>
-                          )}
-                        </div>
+                            {backgroundImagePath ? (
+                              <div className="relative h-28 w-24 mx-auto rounded-lg overflow-hidden border border-[#E6E3EE] bg-white flex items-center justify-center">
+                                {resolveMediaPreviewUrl(backgroundImagePath) ? (
+                                  <img
+                                    src={resolveMediaPreviewUrl(backgroundImagePath)}
+                                    alt="Arrière-plan fixe"
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-cover object-center"
+                                  />
+                                ) : (
+                                  <ImagePlus className="h-5 w-5 text-[#8E899B]" />
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={uploadingCategory !== null}
+                                  onClick={() => void handleRemoveSingleCategory('background')}
+                                  aria-label="Retirer l’image d’arrière-plan"
+                                  className="absolute bottom-1 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-[#DC2626] cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <p className="text-[11px] text-[#5A5766]">
+                                Reste fixe derrière toutes les cartes translucides pendant le défilement.
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Musique de fond optionnelle */}
@@ -1804,7 +1798,7 @@ export const InvitationsPage: React.FC = () => {
                     </section>
                   )}
 
-                  {/* 2. MOT D'ACCUEIL & CARROUSEL OPTIONNEL */}
+                  {/* 2. MOT D'ACCUEIL / ARCHE & GALERIE */}
                   {showSection('accueil') && (
                     <section
                       className={`space-y-4 ${
@@ -1813,45 +1807,99 @@ export const InvitationsPage: React.FC = () => {
                     >
                       <div>
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B35C4]">
-                          2. Mot d’accueil &amp; Carrousel (Section 2)
+                          {editorSchema.sections.accueil.heading}
                         </h3>
                         <p className="text-[11px] text-[#5A5766] mt-0.5">
-                          S’affiche juste sous le nom personnalisé de l’invité. Les médias complémentaires sont facultatifs.
+                          {editorSchema.sections.accueil.description}
                         </p>
                       </div>
 
+                      <ModelExactCopyNotice
+                        label={editorSchema.sections.accueil.exactCopyLabel}
+                        lines={editorSchema.sections.accueil.exactCopyLines}
+                      />
+
                       <div>
                         <label className="block text-xs font-medium text-[#111115] mb-1">
-                          Texte d’introduction familial *
+                          {editorSchema.sections.accueil.introLabel}
                         </label>
                         <textarea
                           rows={3}
                           value={introText}
                           onChange={(e) => setIntroText(e.target.value)}
-                          placeholder="L'amour nous a réunis, la confiance nous a fait grandir..."
+                          placeholder={editorSchema.sections.accueil.introPlaceholder}
                           className="w-full rounded-lg border border-[#E6E3EE] px-3 py-2 text-sm focus:outline-none focus:border-[#6B35C4]"
                         />
+                        {!introText.trim() && (
+                          <p className="mt-1 text-[11px] text-[#5A5766]">
+                            Texte affiché par défaut sur ce modèle : «{' '}
+                            {editorSchema.sections.accueil.introEmptyFallback} »
+                          </p>
+                        )}
                       </div>
+
+                      {editorSchema.features.showDressCodeInWelcome && (
+                        <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-3">
+                          <div>
+                            <p className="text-xs font-semibold text-[#111115]">
+                              {editorSchema.sections.accueil.dressCodeSectionTitle}
+                            </p>
+                            <p className="text-[11px] text-[#5A5766] mt-0.5">
+                              {editorSchema.sections.accueil.dressCodeEmptyFallback}
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
+                                Titre affiché sous « DRESS CODE » (optionnel)
+                              </label>
+                              <input
+                                type="text"
+                                value={dressCodeTitle}
+                                onChange={(e) => setDressCodeTitle(e.target.value)}
+                                placeholder="ex. Chic & élégant"
+                                className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs focus:outline-none focus:border-[#6B35C4]"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
+                                Couleurs / Précision Dress Code (optionnel)
+                              </label>
+                              <input
+                                type="text"
+                                value={dressCodePalette}
+                                onChange={(e) => setDressCodePalette(e.target.value)}
+                                placeholder="ex. Chocolat · orange · touche dorée"
+                                className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs focus:outline-none focus:border-[#6B35C4]"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
                       <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-4">
                         <p className="text-xs font-semibold text-[#111115]">
-                          Éléments complémentaires optionnels (masqués si vides)
+                          Éléments visuels &amp; complémentaires
                         </p>
 
-                        <div>
-                          <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                            Note ou récit complémentaire (optionnel)
-                          </label>
-                          <textarea
-                            rows={2}
-                            value={storyText}
-                            onChange={(e) => setStoryText(e.target.value)}
-                            placeholder="Laissez vide pour garder la présentation épurée sous le nom de l’invité."
-                            className="w-full rounded-lg border border-[#E6E3EE] bg-white px-3 py-2 text-xs"
-                          />
-                        </div>
+                        {editorSchema.features.showStoryText && (
+                          <div>
+                            <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
+                              Note ou récit complémentaire (optionnel — masqué si vide)
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={storyText}
+                              onChange={(e) => setStoryText(e.target.value)}
+                              placeholder="Laissez vide pour garder la présentation épurée sous le nom de l’invité."
+                              className="w-full rounded-lg border border-[#E6E3EE] bg-white px-3 py-2 text-xs"
+                            />
+                          </div>
+                        )}
 
-                        {/* Photo souvenir optionnelle */}
+                        {/* Photo souvenir / portrait arche */}
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#E6E3EE]">
                           <div className="flex items-center gap-3">
                             {storyPhoto && resolveMediaPreviewUrl(storyPhoto) ? (
@@ -1868,10 +1916,10 @@ export const InvitationsPage: React.FC = () => {
                             )}
                             <div>
                               <p className="text-xs font-medium text-[#111115]">
-                                Photo souvenir secondaire (optionnel)
+                                {editorSchema.sections.accueil.storyPhotoTitle}
                               </p>
                               <p className="text-[11px] text-[#5A5766]">
-                                S’affiche centrée sous le texte d’accueil si ajoutée.
+                                {editorSchema.sections.accueil.storyPhotoHint}
                               </p>
                             </div>
                           </div>
@@ -1912,15 +1960,15 @@ export const InvitationsPage: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Carrousel photos (max 5) */}
+                        {/* Carrousel / Galerie photos (max 5) */}
                         <div className="space-y-2.5 pt-2 border-t border-[#E6E3EE]">
                           <div className="flex items-center justify-between gap-2">
                             <div>
                               <span className="text-xs font-medium text-[#111115]">
-                                Carrousel photos ({galleryPhotos.length}/5)
+                                {editorSchema.sections.accueil.galleryTitle} ({galleryPhotos.length}/5)
                               </span>
                               <p className="text-[11px] text-[#5A5766]">
-                                S’affiche sur l’invitation dès 2 photos ajoutées.
+                                {editorSchema.sections.accueil.galleryHint}
                               </p>
                             </div>
                             <label
@@ -2007,7 +2055,7 @@ export const InvitationsPage: React.FC = () => {
                     </section>
                   )}
 
-                  {/* 3. SOIRÉE, HEURE, ADRESSE, RÉFÉRENCE & PROGRAMME */}
+                  {/* 3. SOIRÉE / COMPTE À REBOURS, LIEUX & PROGRAMME */}
                   {showSection('soiree') && (
                     <section
                       className={`space-y-4 ${
@@ -2016,40 +2064,45 @@ export const InvitationsPage: React.FC = () => {
                     >
                       <div>
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B35C4]">
-                          3. Bloc « Soirée », Lieux &amp; Programme (Section 3)
+                          {editorSchema.sections.soiree.heading}
                         </h3>
                         <p className="text-[11px] text-[#5A5766] mt-0.5">
-                          Pilote exactement l’encadré Soirée : titre script, sous-titre, Heure, Adresse et Référence.
+                          {editorSchema.sections.soiree.description}
                         </p>
                       </div>
+
+                      <ModelExactCopyNotice
+                        label={editorSchema.sections.soiree.exactCopyLabel}
+                        lines={editorSchema.sections.soiree.exactCopyLines}
+                      />
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div className="space-y-3 rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4">
                           <p className="text-xs font-semibold text-[#111115]">
-                            En-tête, Heure &amp; Ligne « Adresse : »
+                            {editorSchema.sections.soiree.leftGroupTitle}
                           </p>
                           <div className="grid grid-cols-2 gap-2">
                             <div>
                               <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                                Grand titre script
+                                {editorSchema.sections.soiree.receptionTitleLabel}
                               </label>
                               <input
                                 type="text"
                                 value={receptionTitle}
                                 onChange={(e) => setReceptionTitle(e.target.value)}
-                                placeholder="Soirée"
+                                placeholder={editorSchema.sections.soiree.receptionTitlePlaceholder}
                                 className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                               />
                             </div>
                             <div>
                               <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                                Sous-titre (sous le titre)
+                                {editorSchema.sections.soiree.ceremonyTitleLabel}
                               </label>
                               <input
                                 type="text"
                                 value={ceremonyTitle}
                                 onChange={(e) => setCeremonyTitle(e.target.value)}
-                                placeholder="ex. Coutumière"
+                                placeholder={editorSchema.sections.soiree.ceremonyTitlePlaceholder}
                                 className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                               />
                             </div>
@@ -2057,46 +2110,46 @@ export const InvitationsPage: React.FC = () => {
 
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Heure principale (affichée dans « Heure · » et sur « Merci »)
+                              {editorSchema.sections.soiree.receptionTimeLabel}
                             </label>
                             <input
                               type="text"
                               value={receptionTime}
                               onChange={(e) => setReceptionTime(e.target.value)}
-                              placeholder="19H00"
+                              placeholder={editorSchema.sections.soiree.receptionTimePlaceholder}
                               className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs tabular-nums"
                             />
                           </div>
 
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Nom de la salle / lieu (gras sous « Adresse : »)
+                              {editorSchema.sections.soiree.receptionVenueLabel}
                             </label>
                             <input
                               type="text"
                               value={receptionVenue}
                               onChange={(e) => setReceptionVenue(e.target.value)}
-                              placeholder="ex. Chapiteau de rêve Aqua Splash"
+                              placeholder={editorSchema.sections.soiree.receptionVenuePlaceholder}
                               className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                             />
                           </div>
 
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Adresse détaillée
+                              {editorSchema.sections.soiree.receptionAddressLabel}
                             </label>
                             <input
                               type="text"
                               value={receptionAddress}
                               onChange={(e) => setReceptionAddress(e.target.value)}
-                              placeholder="ex. 14e rue Limete poids lourd"
+                              placeholder={editorSchema.sections.soiree.receptionAddressPlaceholder}
                               className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                             />
                           </div>
 
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Lien Google Maps (Adresse)
+                              {editorSchema.sections.soiree.receptionMapsLabel}
                             </label>
                             <input
                               type="url"
@@ -2110,50 +2163,50 @@ export const InvitationsPage: React.FC = () => {
 
                         <div className="space-y-3 rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4">
                           <p className="text-xs font-semibold text-[#111115]">
-                            Ligne « Référence : » &amp; Cérémonie préalable
+                            {editorSchema.sections.soiree.rightGroupTitle}
                           </p>
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Repère d’accès / Référence
+                              {editorSchema.sections.soiree.ceremonyVenueLabel}
                             </label>
                             <input
                               type="text"
                               value={ceremonyVenue}
                               onChange={(e) => setCeremonyVenue(e.target.value)}
-                              placeholder="ex. Dans l’enceinte de Aqua Splash"
+                              placeholder={editorSchema.sections.soiree.ceremonyVenuePlaceholder}
                               className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                             />
                           </div>
 
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Précision d’adresse / Repère secondaire (optionnel)
+                              {editorSchema.sections.soiree.ceremonyAddressLabel}
                             </label>
                             <input
                               type="text"
                               value={ceremonyAddress}
                               onChange={(e) => setCeremonyAddress(e.target.value)}
-                              placeholder="ex. Entrée VIP / Paroisse"
+                              placeholder={editorSchema.sections.soiree.ceremonyAddressPlaceholder}
                               className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                             />
                           </div>
 
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Heure cérémonie préalable (optionnel — masqué si vide)
+                              {editorSchema.sections.soiree.ceremonyTimeLabel}
                             </label>
                             <input
                               type="text"
                               value={ceremonyTime}
                               onChange={(e) => setCeremonyTime(e.target.value)}
-                              placeholder="ex. 10h00 (laisser vide si non applicable)"
+                              placeholder={editorSchema.sections.soiree.ceremonyTimePlaceholder}
                               className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs tabular-nums"
                             />
                           </div>
 
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Lien Google Maps secondaire (optionnel)
+                              {editorSchema.sections.soiree.ceremonyMapsLabel}
                             </label>
                             <input
                               type="url"
@@ -2166,85 +2219,87 @@ export const InvitationsPage: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Étapes horaires optionnelles */}
-                      <div className="rounded-lg border border-[#E6E3EE] p-4 space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <CalendarClock className="h-4 w-4 text-[#6B35C4]" />
-                            <p className="text-xs font-semibold text-[#111115]">
-                              Étapes du programme ({programItems.length})
-                            </p>
+                      {/* Étapes horaires optionnelles (Classique Cayo) */}
+                      {editorSchema.features.showProgramSteps && (
+                        <div className="rounded-lg border border-[#E6E3EE] p-4 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <CalendarClock className="h-4 w-4 text-[#6B35C4]" />
+                              <p className="text-xs font-semibold text-[#111115]">
+                                Étapes du programme ({programItems.length})
+                              </p>
+                            </div>
+                            <Link
+                              to={`/programme?eventId=${currentEvent.id}`}
+                              className="text-[11px] font-medium text-[#6B35C4] hover:underline whitespace-nowrap"
+                            >
+                              Ouvrir le module Programme
+                            </Link>
                           </div>
-                          <Link
-                            to={`/programme?eventId=${currentEvent.id}`}
-                            className="text-[11px] font-medium text-[#6B35C4] hover:underline whitespace-nowrap"
-                          >
-                            Ouvrir le module Programme
-                          </Link>
-                        </div>
 
-                        {programItems.length > 0 && (
-                          <div className="divide-y divide-[#E6E3EE] rounded-lg border border-[#E6E3EE]">
-                            {programItems.map((item) => (
-                              <div
-                                key={item.id}
-                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <span className="font-mono font-semibold text-[#6B35C4] mr-2 tabular-nums">
-                                    {item.timeLabel}
-                                  </span>
-                                  <span className="font-medium text-[#111115]">{item.title}</span>
-                                  {item.description && (
-                                    <span className="ml-2 text-[#5A5766]">— {item.description}</span>
-                                  )}
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteProgramQuick(item.id)}
-                                  aria-label={`Supprimer ${item.title}`}
-                                  className="p-1 text-[#5A5766] hover:text-[#DC2626] cursor-pointer shrink-0"
+                          {programItems.length > 0 && (
+                            <div className="divide-y divide-[#E6E3EE] rounded-lg border border-[#E6E3EE]">
+                              {programItems.map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                                  <div className="min-w-0">
+                                    <span className="font-mono font-semibold text-[#6B35C4] mr-2 tabular-nums">
+                                      {item.timeLabel}
+                                    </span>
+                                    <span className="font-medium text-[#111115]">{item.title}</span>
+                                    {item.description && (
+                                      <span className="ml-2 text-[#5A5766]">— {item.description}</span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteProgramQuick(item.id)}
+                                    aria-label={`Supprimer ${item.title}`}
+                                    className="p-1 text-[#5A5766] hover:text-[#DC2626] cursor-pointer shrink-0"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                            <input
+                              type="text"
+                              value={newProgTime}
+                              onChange={(e) => setNewProgTime(e.target.value)}
+                              placeholder="20h00"
+                              className="sm:col-span-3 min-h-[36px] rounded-lg border border-[#E6E3EE] px-2.5 py-1.5 text-xs tabular-nums"
+                            />
+                            <input
+                              type="text"
+                              value={newProgTitle}
+                              onChange={(e) => setNewProgTitle(e.target.value)}
+                              placeholder="Titre de l’étape (ex. Cocktail d’accueil)"
+                              className="sm:col-span-6 min-h-[36px] rounded-lg border border-[#E6E3EE] px-2.5 py-1.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={addingProg || !newProgTitle.trim()}
+                              onClick={() => void handleAddProgramQuick()}
+                              className="sm:col-span-3 inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-[#6B35C4] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#5828A8] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Ajouter</span>
+                            </button>
+                          </div>
                           <input
                             type="text"
-                            value={newProgTime}
-                            onChange={(e) => setNewProgTime(e.target.value)}
-                            placeholder="20h00"
-                            className="sm:col-span-3 min-h-[36px] rounded-lg border border-[#E6E3EE] px-2.5 py-1.5 text-xs tabular-nums"
+                            value={newProgDesc}
+                            onChange={(e) => setNewProgDesc(e.target.value)}
+                            placeholder="Précision optionnelle (ex. Jardin principal)"
+                            className="w-full min-h-[36px] rounded-lg border border-[#E6E3EE] px-2.5 py-1.5 text-xs"
                           />
-                          <input
-                            type="text"
-                            value={newProgTitle}
-                            onChange={(e) => setNewProgTitle(e.target.value)}
-                            placeholder="Titre de l’étape (ex. Cocktail d’accueil)"
-                            className="sm:col-span-6 min-h-[36px] rounded-lg border border-[#E6E3EE] px-2.5 py-1.5 text-xs"
-                          />
-                          <button
-                            type="button"
-                            disabled={addingProg || !newProgTitle.trim()}
-                            onClick={() => void handleAddProgramQuick()}
-                            className="sm:col-span-3 inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg bg-[#6B35C4] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#5828A8] cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            <span>Ajouter</span>
-                          </button>
                         </div>
-                        <input
-                          type="text"
-                          value={newProgDesc}
-                          onChange={(e) => setNewProgDesc(e.target.value)}
-                          placeholder="Précision optionnelle (ex. Jardin principal)"
-                          className="w-full min-h-[36px] rounded-lg border border-[#E6E3EE] px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
+                      )}
                     </section>
                   )}
 
@@ -2257,19 +2312,24 @@ export const InvitationsPage: React.FC = () => {
                     >
                       <div>
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B35C4]">
-                          4. Table, Confirmation RSVP &amp; Boissons (Sections 4 &amp; 5)
+                          {editorSchema.sections.rsvp_boissons.heading}
                         </h3>
                         <p className="text-[11px] text-[#5A5766] mt-0.5">
-                          Pilote la note affichée dans le bloc TABLE + QR code et la carte des boissons Soft / Alcool.
+                          {editorSchema.sections.rsvp_boissons.description}
                         </p>
                       </div>
+
+                      <ModelExactCopyNotice
+                        label={editorSchema.sections.rsvp_boissons.exactCopyLabel}
+                        lines={editorSchema.sections.rsvp_boissons.exactCopyLines}
+                      />
 
                       <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <Users className="h-4 w-4 text-[#6B35C4]" />
                             <span className="text-xs font-semibold text-[#111115]">
-                              Bloc TABLE &amp; Confirmation RSVP
+                              {editorSchema.sections.rsvp_boissons.rsvpCardTitle}
                             </span>
                           </div>
                           <div className="flex items-center gap-3 text-[11px] font-medium">
@@ -2290,15 +2350,20 @@ export const InvitationsPage: React.FC = () => {
 
                         <div>
                           <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                            Note complémentaire RSVP (affichée sous les boutons de confirmation)
+                            {editorSchema.sections.rsvp_boissons.rsvpNoteLabel}
                           </label>
                           <textarea
                             rows={2}
                             value={rsvpNote}
                             onChange={(e) => setRsvpNote(e.target.value)}
-                            placeholder="ex. Veuillez confirmer avant le 25 juillet et présenter votre QR code à l’entrée."
+                            placeholder={editorSchema.sections.rsvp_boissons.rsvpNotePlaceholder}
                             className="w-full rounded-lg border border-[#E6E3EE] bg-white px-3 py-2 text-xs"
                           />
+                          {!rsvpNote.trim() && (
+                            <p className="mt-1 text-[11px] text-[#5A5766]">
+                              Si laissé vide : {editorSchema.sections.rsvp_boissons.rsvpNoteFallback}
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -2308,7 +2373,8 @@ export const InvitationsPage: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <Wine className="h-4 w-4 text-[#6B35C4]" />
                             <p className="text-xs font-semibold text-[#111115]">
-                              Carte des boissons ({drinks.filter((d) => d.isActive).length} actives)
+                              {editorSchema.sections.rsvp_boissons.drinksTitle} (
+                              {drinks.filter((d) => d.isActive).length} actives)
                             </p>
                           </div>
                           <Link
@@ -2419,19 +2485,24 @@ export const InvitationsPage: React.FC = () => {
                     >
                       <div>
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B35C4]">
-                          5. Livre d’or, Cadeaux &amp; Mot de fin (Sections 6, 7 &amp; 8)
+                          {editorSchema.sections.livredor_merci.heading}
                         </h3>
                         <p className="text-[11px] text-[#5A5766] mt-0.5">
-                          Textes des cartes finales : vœux des invités, enveloppes/cadeaux et carte « Merci ».
+                          {editorSchema.sections.livredor_merci.description}
                         </p>
                       </div>
+
+                      <ModelExactCopyNotice
+                        label={editorSchema.sections.livredor_merci.exactCopyLabel}
+                        lines={editorSchema.sections.livredor_merci.exactCopyLines}
+                      />
 
                       <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <BookOpen className="h-4 w-4 text-[#6B35C4]" />
                             <span className="text-xs font-semibold text-[#111115]">
-                              Section 6 · Livre d’or
+                              {editorSchema.sections.livredor_merci.guestbookCardTitle}
                             </span>
                           </div>
                           <Link
@@ -2441,69 +2512,94 @@ export const InvitationsPage: React.FC = () => {
                             Modérer les messages reçus
                           </Link>
                         </div>
-                        <textarea
-                          rows={2}
-                          value={guestbookPrompt}
-                          onChange={(e) => setGuestbookPrompt(e.target.value)}
-                          placeholder="Laissez-nous un petit mot... Un message, un souvenir, un conseil..."
-                          className="w-full rounded-lg border border-[#E6E3EE] bg-white px-3 py-2 text-xs"
-                        />
+                        <div>
+                          <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
+                            {editorSchema.sections.livredor_merci.guestbookPromptLabel}
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={guestbookPrompt}
+                            onChange={(e) => setGuestbookPrompt(e.target.value)}
+                            placeholder={editorSchema.sections.livredor_merci.guestbookPromptPlaceholder}
+                            className="w-full rounded-lg border border-[#E6E3EE] bg-white px-3 py-2 text-xs"
+                          />
+                          {!guestbookPrompt.trim() && (
+                            <p className="mt-1 text-[11px] text-[#5A5766]">
+                              Si laissé vide :{' '}
+                              {editorSchema.sections.livredor_merci.guestbookPromptFallback}
+                            </p>
+                          )}
+                        </div>
                       </div>
 
                       <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-3">
                         <div className="flex items-center gap-2">
                           <Gift className="h-4 w-4 text-[#6B35C4]" />
                           <span className="text-xs font-semibold text-[#111115]">
-                            Section 7 · Remerciements &amp; Cadeaux
+                            {editorSchema.sections.livredor_merci.giftsCardTitle}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 gap-3">
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Sous-titre majuscule (optionnel)
+                              {editorSchema.sections.livredor_merci.giftTitleLabel}
                             </label>
                             <input
                               type="text"
                               value={giftTitle}
                               onChange={(e) => setGiftTitle(e.target.value)}
-                              placeholder="ex. Contributions & Enveloppes (laisser vide si inutile)"
+                              placeholder={editorSchema.sections.livredor_merci.giftTitlePlaceholder}
                               className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                             />
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-[#5A5766] mb-1">
-                              Texte de remerciement / consignes cadeaux
+                              {editorSchema.sections.livredor_merci.giftNoteLabel}
                             </label>
                             <textarea
                               rows={2}
                               value={giftNote}
                               onChange={(e) => setGiftNote(e.target.value)}
-                              placeholder="Merci pour votre présence, votre soutien et votre générosité..."
+                              placeholder={editorSchema.sections.livredor_merci.giftNotePlaceholder}
                               className="w-full rounded-lg border border-[#E6E3EE] bg-white px-3 py-2 text-xs"
                             />
+                            {!giftNote.trim() && (
+                              <p className="mt-1 text-[11px] text-[#5A5766]">
+                                Si laissé vide :{' '}
+                                {editorSchema.sections.livredor_merci.giftNoteFallback}
+                              </p>
+                            )}
                           </div>
                         </div>
                       </div>
 
                       <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-2">
                         <label className="block text-xs font-semibold text-[#111115]">
-                          Section 8 · Phrase sous la carte florale « Merci » (optionnel)
+                          {editorSchema.sections.livredor_merci.closingCardLabel}
                         </label>
                         <input
                           type="text"
                           value={closingThanksText}
                           onChange={(e) => setClosingThanksText(e.target.value)}
-                          placeholder="ex. Merci de faire partie de notre histoire"
+                          placeholder={editorSchema.sections.livredor_merci.closingPlaceholder}
                           className="w-full min-h-[38px] rounded-lg border border-[#E6E3EE] bg-white px-3 py-1.5 text-xs"
                         />
+                        {!closingThanksText.trim() && (
+                          <p className="text-[11px] text-[#5A5766]">
+                            Si laissé vide : {editorSchema.sections.livredor_merci.closingFallback}
+                          </p>
+                        )}
                         <p className="text-[11px] text-[#5A5766]">
-                          La carte blanche « Merci » reprend automatiquement l’heure ({receptionTime || '19H00'}), les prénoms et la date.
+                          La carte « Merci » reprend automatiquement{' '}
+                          {templateKey === 'prestige_wedding'
+                            ? editorSchema.sections.livredor_merci.closingHintSuffix
+                            : `l’heure (${receptionTime || '19H00'}), ${editorSchema.sections.livredor_merci.closingHintSuffix}`}
                         </p>
                       </div>
                     </section>
                   )}
 
-                  {/* 6. STYLE, COULEURS & OPACITÉ */}
+                  {/* 6. STYLE, COULEURS & OPACITÉ (OU DIRECTION ARTISTIQUE FIXE) */}
                   {showSection('style') && (
                     <section
                       className={`space-y-4 ${
@@ -2512,12 +2608,48 @@ export const InvitationsPage: React.FC = () => {
                     >
                       <div>
                         <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B35C4]">
-                          6. Thème, Couleurs, Opacité &amp; Ornements
+                          {editorSchema.sections.style.heading}
                         </h3>
                         <p className="text-[11px] text-[#5A5766] mt-0.5">
-                          Harmonisez la teinte translucide des panneaux et les ornements sur toute l’invitation.
+                          {editorSchema.sections.style.description}
                         </p>
                       </div>
+
+                      {!editorSchema.features.showCustomStyleControls ? (
+                        <div className="rounded-lg border border-[#E6E3EE] bg-[#F8F7FA] p-4 space-y-3">
+                          <div className="flex items-center gap-2">
+                            <Palette className="h-4 w-4 text-[#6B35C4]" />
+                            <p className="text-xs font-semibold text-[#111115]">
+                              {editorSchema.sections.style.fixedStyleTitle}
+                            </p>
+                          </div>
+                          <p className="text-[11px] text-[#5A5766] leading-relaxed">
+                            {editorSchema.sections.style.fixedStyleSummary}
+                          </p>
+                          {editorSchema.sections.style.fixedPaletteSwatches && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                              {editorSchema.sections.style.fixedPaletteSwatches.map((sw) => (
+                                <div
+                                  key={sw.label}
+                                  className="rounded-lg border border-[#E6E3EE] bg-white p-2.5 flex items-center gap-2"
+                                >
+                                  <span
+                                    className="h-6 w-6 rounded border border-black/15 shrink-0"
+                                    style={{ backgroundColor: sw.hex }}
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-[11px] font-medium text-[#111115] truncate">
+                                      {sw.label}
+                                    </p>
+                                    <p className="text-[10px] font-mono text-[#5A5766]">{sw.hex}</p>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <>
 
                       {/* Palette prédéfinie */}
                       <div>
@@ -2708,6 +2840,8 @@ export const InvitationsPage: React.FC = () => {
                           <option value="geometric_crest">Blason géométrique</option>
                         </select>
                       </div>
+                        </>
+                      )}
                     </section>
                   )}
 
