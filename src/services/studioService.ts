@@ -1966,20 +1966,20 @@ export async function validateEntryScan(input: {
   eventId: string;
   rawCodeOrToken: string;
   scannerDeviceId?: string;
+  entriesRequested?: number;
+  idempotencyKey?: string;
 }): Promise<SmartScanResult> {
-  const { supabase, uid } = await requireSupabaseAuthContext();
+  const { supabase } = await requireSupabaseAuthContext();
   const raw = input.rawCodeOrToken.trim();
   if (!raw) {
     throw new Error('Code QR ou code court requis.');
   }
 
   let parsedToken = raw;
-  let parsedQrVersion: number | null = null;
   if (raw.startsWith('{')) {
     try {
-      const obj = JSON.parse(raw) as { token?: string; code?: string; v?: number };
+      const obj = JSON.parse(raw) as { token?: string; code?: string };
       parsedToken = obj.token || obj.code || raw;
-      if (typeof obj.v === 'number') parsedQrVersion = obj.v;
     } catch {
       parsedToken = raw;
     }
@@ -1991,217 +1991,47 @@ export async function validateEntryScan(input: {
     } catch {
       parsedToken = rawTokenPart.trim();
     }
-    const qMarkIdx = raw.indexOf('?');
-    const hashIdx = raw.indexOf('#');
-    if (qMarkIdx >= 0) {
-      const queryEnd = hashIdx > qMarkIdx ? hashIdx : raw.length;
-      const params = new URLSearchParams(raw.slice(qMarkIdx + 1, queryEnd));
-      const vRaw = params.get('v');
-      if (vRaw && /^\d+$/.test(vRaw)) {
-        parsedQrVersion = Number(vRaw);
-      }
-    }
   }
 
-  const cleanLookup = parsedToken.trim().toLowerCase();
-  const normalizedUpper = cleanLookup.toUpperCase();
+  const cleanToken = parsedToken.trim().toLowerCase();
   const deviceUuid = isUuid(input.scannerDeviceId) ? input.scannerDeviceId : null;
+  const entriesCount = Math.max(1, Math.round(input.entriesRequested ?? 1));
+  const idempotencyKey = input.idempotencyKey?.trim() || `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-  // Recherche insensible à la casse par public_token ou short_code dans Supabase
-  let invRow: Record<string, unknown> | null = null;
-  const byTokenRes = await supabase
-    .from('invitations')
-    .select('*')
-    .eq('event_id', input.eventId)
-    .ilike('public_token', cleanLookup)
-    .maybeSingle();
+  const { data: rpcData, error: rpcErr } = await supabase.rpc('validate_entry_scan', {
+    p_token: cleanToken,
+    p_scanner_device_id: deviceUuid,
+    p_entries_requested: entriesCount,
+    p_idempotency_key: idempotencyKey,
+  });
 
-  if (byTokenRes.error) {
-    throw new Error(formatSupabaseDbError(byTokenRes.error, 'Erreur lors de la recherche QR'));
-  }
-  if (byTokenRes.data) {
-    invRow = byTokenRes.data as Record<string, unknown>;
-  } else {
-    const byCodeRes = await supabase
-      .from('invitations')
-      .select('*')
-      .eq('event_id', input.eventId)
-      .ilike('short_code', cleanLookup)
-      .maybeSingle();
-
-    if (byCodeRes.error) {
-      throw new Error(formatSupabaseDbError(byCodeRes.error, 'Erreur lors de la recherche code court'));
-    }
-    if (byCodeRes.data) {
-      invRow = byCodeRes.data as Record<string, unknown>;
-    }
+  if (rpcErr) {
+    throw new Error(formatSupabaseDbError(rpcErr, 'Erreur lors du contrôle d’accès Smart Scan'));
   }
 
-  if (!invRow) {
-    return {
-      outcome: 'INVALID',
-      message: 'Aucune invitation correspondante trouvée pour cet événement.',
-      guestName: 'Inconnu',
-      tableName: '',
-      invitationType: 'solo',
-      validatedEntries: 0,
-      maxEntries: 0,
-      shortCode: normalizedUpper.slice(0, 12),
-    };
+  if (!rpcData || typeof rpcData !== 'object') {
+    throw new Error('Réponse invalide du serveur de contrôle d’accès.');
   }
 
-  const invId = String(invRow.id ?? '');
-  const meta = isPlainObject(invRow.metadata) ? { ...invRow.metadata } : {};
-  const seatingTableId =
-    typeof invRow.seating_table_id === 'string' ? invRow.seating_table_id : '';
-
-  let tableName = typeof meta.tableName === 'string' ? meta.tableName : '';
-  if (seatingTableId) {
-    const { data: tblRow } = await supabase
-      .from('seating_tables')
-      .select('name')
-      .eq('id', seatingTableId)
-      .maybeSingle();
-    if (tblRow && typeof (tblRow as { name?: unknown }).name === 'string') {
-      tableName = String((tblRow as { name: string }).name);
-    }
-  }
-
-  const guestName = String(invRow.guest_name ?? 'Invité');
-  const invitationType = (invRow.invitation_type as InvitationType) ?? 'solo';
-  const maxEntries = typeof invRow.max_entries === 'number' ? invRow.max_entries : 1;
-  const validatedEntries =
-    typeof invRow.validated_entries === 'number' ? invRow.validated_entries : 0;
-  const currentQrVersion = typeof invRow.qr_version === 'number' ? invRow.qr_version : 1;
-  const shortCode = String(invRow.short_code ?? '');
-  const currentStatus = String(invRow.status ?? 'active');
-
-  const writeScanLog = async (
-    outcome: ScanOutcome,
-    entriesAfter: number,
-  ): Promise<string | null> => {
-    const { data: logRow, error: logErr } = await supabase
-      .from('scan_logs')
-      .insert({
-        event_id: input.eventId,
-        invitation_id: invId,
-        scanner_device_id: deviceUuid,
-        scanned_by: uid,
-        outcome,
-        details: {
-          guestName,
-          shortCode,
-          validatedEntries: entriesAfter,
-          maxEntries,
-        },
-      })
-      .select('id')
-      .single();
-
-    if (logErr) {
-      throw new Error(formatSupabaseDbError(logErr, 'Impossible d’enregistrer le journal de scan'));
-    }
-    return logRow && typeof logRow.id === 'string' ? logRow.id : null;
-  };
-
-  if (parsedQrVersion !== null && parsedQrVersion !== currentQrVersion) {
-    await writeScanLog('REVOKED', validatedEntries);
-    return {
-      outcome: 'REVOKED',
-      message: 'Ce QR code a été remplacé par une nouvelle version. Accès refusé.',
-      guestName,
-      tableName,
-      invitationType,
-      validatedEntries,
-      maxEntries,
-      shortCode,
-    };
-  }
-
-  if (currentStatus === 'revoked') {
-    await writeScanLog('REVOKED', validatedEntries);
-    return {
-      outcome: 'REVOKED',
-      message: 'Invitation révoquée par l’agence. Accès refusé.',
-      guestName,
-      tableName,
-      invitationType,
-      validatedEntries,
-      maxEntries,
-      shortCode,
-    };
-  }
-
-  if (currentStatus === 'used' || validatedEntries >= maxEntries) {
-    await writeScanLog('ALREADY_USED', validatedEntries);
-    return {
-      outcome: 'ALREADY_USED',
-      message: `Invitation déjà utilisée (${validatedEntries}/${maxEntries}). Entrée refusée.`,
-      guestName,
-      tableName,
-      invitationType,
-      validatedEntries,
-      maxEntries,
-      shortCode,
-    };
-  }
-
-  const nextEntries = validatedEntries + 1;
-  const nextStatus = nextEntries >= maxEntries ? 'used' : 'active';
-  const outcome: ScanOutcome = nextEntries < maxEntries ? 'PARTIAL_ENTRY' : 'VALID';
-
-  const { data: updatedInv, error: updateErr } = await supabase
-    .from('invitations')
-    .update({
-      validated_entries: nextEntries,
-      status: nextStatus,
-    })
-    .eq('id', invId)
-    .eq('validated_entries', validatedEntries)
-    .eq('status', currentStatus)
-    .select('id')
-    .maybeSingle();
-
-  if (updateErr) {
-    throw new Error(formatSupabaseDbError(updateErr, 'Échec lors de la validation d’entrée'));
-  }
-
-  if (!updatedInv) {
-    await writeScanLog('ALREADY_USED', validatedEntries);
-    return {
-      outcome: 'ALREADY_USED',
-      message: 'Cette invitation vient d’être scannée sur un autre poste. Veuillez vérifier.',
-      guestName,
-      tableName,
-      invitationType,
-      validatedEntries,
-      maxEntries,
-      shortCode,
-    };
-  }
-
-  const scanLogId = await writeScanLog(outcome, nextEntries);
-  if (scanLogId) {
-    meta.lastScanLogId = scanLogId;
-    await supabase
-      .from('invitations')
-      .update({ metadata: meta })
-      .eq('id', invId)
-      .then(() => undefined);
-  }
+  const payload = rpcData as Record<string, unknown>;
+  const rawOutcome = String(payload.outcome ?? 'INVALID').toUpperCase();
+  const outcome: ScanOutcome =
+    rawOutcome === 'VALID' ||
+    rawOutcome === 'PARTIAL_ENTRY' ||
+    rawOutcome === 'ALREADY_USED' ||
+    rawOutcome === 'REVOKED'
+      ? (rawOutcome as ScanOutcome)
+      : 'INVALID';
 
   return {
     outcome,
-    message:
-      outcome === 'PARTIAL_ENTRY'
-        ? `Entrée partielle validée (${nextEntries}/${maxEntries}). Il reste ${maxEntries - nextEntries} passage(s).`
-        : `Entrée validée (${nextEntries}/${maxEntries}). Bienvenue !`,
-    guestName,
-    tableName,
-    invitationType,
-    validatedEntries: nextEntries,
-    maxEntries,
-    shortCode,
+    message: String(payload.message ?? 'Résultat du contrôle d’accès.'),
+    guestName: String(payload.guestName ?? 'Invité'),
+    tableName: String(payload.tableName ?? ''),
+    invitationType: (payload.invitationType as InvitationType) ?? 'solo',
+    validatedEntries: typeof payload.validatedEntries === 'number' ? payload.validatedEntries : 0,
+    maxEntries: typeof payload.maxEntries === 'number' ? payload.maxEntries : 1,
+    shortCode: String(payload.shortCode ?? ''),
   };
 }
 
