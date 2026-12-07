@@ -1993,10 +1993,62 @@ export async function validateEntryScan(input: {
     }
   }
 
-  const cleanToken = parsedToken.trim().toLowerCase();
+  const cleanToken = parsedToken
+    .trim()
+    .replace(/[.,;:!?)\]]+$/, '')
+    .trim()
+    .toLowerCase();
+
+  if (!cleanToken) {
+    throw new Error('Code QR ou code court requis.');
+  }
+
+  // Vérification non destructive de l'appartenance à l'événement sélectionné avant d'incrémenter les entrées
+  if (input.eventId) {
+    const lookupRes = await supabase
+      .rpc('get_public_invitation_by_token', { p_token: cleanToken })
+      .then((res) => res, () => ({ data: null, error: null }));
+
+    const rawLookup = Array.isArray(lookupRes.data) ? lookupRes.data[0] : lookupRes.data;
+    if (isPlainObject(rawLookup)) {
+      const nestedEv = isPlainObject(rawLookup.event) ? rawLookup.event : null;
+      const nestedInv = isPlainObject(rawLookup.invitation) ? rawLookup.invitation : null;
+      const matchedEventId = String(
+        nestedInv?.event_id ?? nestedEv?.id ?? rawLookup.event_id ?? rawLookup.eventId ?? '',
+      ).trim();
+
+      if (matchedEventId && matchedEventId !== input.eventId) {
+        return {
+          outcome: 'INVALID',
+          message: 'Cette invitation appartient à un autre événement que celui sélectionné.',
+          guestName: String(
+            nestedInv?.guest_name ?? rawLookup.guest_name ?? rawLookup.guestName ?? 'Invité',
+          ),
+          tableName: String(
+            nestedInv?.table_name ?? rawLookup.table_name ?? rawLookup.tableName ?? '',
+          ),
+          invitationType: ((nestedInv?.invitation_type ??
+            rawLookup.invitation_type ??
+            'solo') as InvitationType),
+          validatedEntries:
+            typeof (nestedInv?.validated_entries ?? rawLookup.validated_entries) === 'number'
+              ? Number(nestedInv?.validated_entries ?? rawLookup.validated_entries)
+              : 0,
+          maxEntries:
+            typeof (nestedInv?.max_entries ?? rawLookup.max_entries) === 'number'
+              ? Number(nestedInv?.max_entries ?? rawLookup.max_entries)
+              : 1,
+          shortCode: String(nestedInv?.short_code ?? rawLookup.short_code ?? ''),
+        };
+      }
+    }
+  }
+
   const deviceUuid = isUuid(input.scannerDeviceId) ? input.scannerDeviceId : null;
   const entriesCount = Math.max(1, Math.round(input.entriesRequested ?? 1));
-  const idempotencyKey = input.idempotencyKey?.trim() || `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const idempotencyKey =
+    input.idempotencyKey?.trim() ||
+    `scan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
   const { data: rpcData, error: rpcErr } = await supabase.rpc('validate_entry_scan', {
     p_token: cleanToken,
@@ -2009,12 +2061,12 @@ export async function validateEntryScan(input: {
     throw new Error(formatSupabaseDbError(rpcErr, 'Erreur lors du contrôle d’accès Smart Scan'));
   }
 
-  if (!rpcData || typeof rpcData !== 'object') {
+  const payloadRaw = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+  if (!isPlainObject(payloadRaw)) {
     throw new Error('Réponse invalide du serveur de contrôle d’accès.');
   }
 
-  const payload = rpcData as Record<string, unknown>;
-  const rawOutcome = String(payload.outcome ?? 'INVALID').toUpperCase();
+  const rawOutcome = String(payloadRaw.outcome ?? 'INVALID').toUpperCase();
   const outcome: ScanOutcome =
     rawOutcome === 'VALID' ||
     rawOutcome === 'PARTIAL_ENTRY' ||
@@ -2023,15 +2075,20 @@ export async function validateEntryScan(input: {
       ? (rawOutcome as ScanOutcome)
       : 'INVALID';
 
+  const validatedEntriesRaw = payloadRaw.validatedEntries ?? payloadRaw.validated_entries;
+  const maxEntriesRaw = payloadRaw.maxEntries ?? payloadRaw.max_entries;
+
   return {
     outcome,
-    message: String(payload.message ?? 'Résultat du contrôle d’accès.'),
-    guestName: String(payload.guestName ?? 'Invité'),
-    tableName: String(payload.tableName ?? ''),
-    invitationType: (payload.invitationType as InvitationType) ?? 'solo',
-    validatedEntries: typeof payload.validatedEntries === 'number' ? payload.validatedEntries : 0,
-    maxEntries: typeof payload.maxEntries === 'number' ? payload.maxEntries : 1,
-    shortCode: String(payload.shortCode ?? ''),
+    message: String(payloadRaw.message ?? 'Résultat du contrôle d’accès.'),
+    guestName: String(payloadRaw.guestName ?? payloadRaw.guest_name ?? 'Invité'),
+    tableName: String(payloadRaw.tableName ?? payloadRaw.table_name ?? ''),
+    invitationType: ((payloadRaw.invitationType ??
+      payloadRaw.invitation_type ??
+      'solo') as InvitationType),
+    validatedEntries: typeof validatedEntriesRaw === 'number' ? validatedEntriesRaw : 0,
+    maxEntries: typeof maxEntriesRaw === 'number' ? maxEntriesRaw : 1,
+    shortCode: String(payloadRaw.shortCode ?? payloadRaw.short_code ?? ''),
   };
 }
 

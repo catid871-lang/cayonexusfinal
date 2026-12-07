@@ -50,7 +50,7 @@ function isRouteAllowedForRole(path: string | null, role: UserRole): path is str
     );
   }
   if (role === UserRole.EVENT_MANAGER) {
-    return MANAGER_ALLOWED_PREFIXES.includes(pathname);
+    return MANAGER_ALLOWED_PREFIXES.includes(pathname) || pathname === '/smart-scan';
   }
   if (role === UserRole.GATEKEEPER) {
     return pathname === '/smart-scan';
@@ -147,7 +147,9 @@ export const AppRouter: React.FC = () => {
         <Route
           path="/scanner"
           element={
-            <ProtectedRoute allowedRoles={[UserRole.SUPER_ADMIN, UserRole.GATEKEEPER]}>
+            <ProtectedRoute
+              allowedRoles={[UserRole.SUPER_ADMIN, UserRole.EVENT_MANAGER, UserRole.GATEKEEPER]}
+            >
               <Navigate to="/smart-scan" replace />
             </ProtectedRoute>
           }
@@ -155,7 +157,9 @@ export const AppRouter: React.FC = () => {
         <Route
           path="/scanner/*"
           element={
-            <ProtectedRoute allowedRoles={[UserRole.SUPER_ADMIN, UserRole.GATEKEEPER]}>
+            <ProtectedRoute
+              allowedRoles={[UserRole.SUPER_ADMIN, UserRole.EVENT_MANAGER, UserRole.GATEKEEPER]}
+            >
               <Navigate to="/smart-scan" replace />
             </ProtectedRoute>
           }
@@ -263,7 +267,9 @@ export const AppRouter: React.FC = () => {
         <Route
           path="/smart-scan"
           element={
-            <ProtectedRoute allowedRoles={[UserRole.SUPER_ADMIN, UserRole.GATEKEEPER]}>
+            <ProtectedRoute
+              allowedRoles={[UserRole.SUPER_ADMIN, UserRole.EVENT_MANAGER, UserRole.GATEKEEPER]}
+            >
               <AppShell>
                 <SmartScanPage />
               </AppShell>

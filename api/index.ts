@@ -6,7 +6,15 @@ import { createBaseApp, renderInvitationHtmlWithOg } from '../server/createApp.t
 const app = createBaseApp();
 
 app.get(
-  ['/i/:publicToken', '/invite/:publicToken', '/invite/:publicToken/*', '/invitation/:slug', '/api/index'],
+  [
+    '/i/:publicToken',
+    '/i/:publicToken/*',
+    '/invite/:publicToken',
+    '/invite/:publicToken/*',
+    '/invitation/:slug',
+    '/invitation/:slug/*',
+    '/api/index',
+  ],
   async (req, res, next) => {
   if (req.path === '/api/index' && !req.query.token && !req.query.slug && !req.query.id) {
     next();

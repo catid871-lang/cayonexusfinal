@@ -124,7 +124,7 @@ const NAV_CATEGORIES: NavCategoryConfig[] = [
         to: '/smart-scan',
         label: 'Smart Scan',
         icon: <QrCode className="h-4 w-4 shrink-0" />,
-        allowedRoles: [UserRole.SUPER_ADMIN, UserRole.GATEKEEPER],
+        allowedRoles: [UserRole.SUPER_ADMIN, UserRole.EVENT_MANAGER, UserRole.GATEKEEPER],
       },
       {
         to: '/equipe',

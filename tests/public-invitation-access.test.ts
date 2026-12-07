@@ -15,6 +15,8 @@ function testPublicAndPrivateRouteClassification() {
   // Routes publiques autorisées sans authentification
   assert.equal(isPublicInvitationPathname('/i/cn_gmGlqCmk7Y3XRUNjs8Sx'), true);
   assert.equal(isPublicInvitationPathname('/i/cn_gmGlqCmk7Y3XRUNjs8Sx/'), true);
+  assert.equal(isPublicInvitationPathname('/invite/abc123'), true);
+  assert.equal(isPublicInvitationPathname('/invite/abc123/'), true);
   assert.equal(isPublicInvitationPathname('/invitation/mariage-elie-alice-2026'), true);
   assert.equal(isPublicInvitationPathname('/invitation/mariage-elie-alice-2026/'), true);
   assert.equal(isPublicInvitationPathname('/animation-demo'), true);
@@ -36,10 +38,15 @@ function testPublicAndPrivateRouteClassification() {
     'utf-8',
   );
   assert.ok(routerSrc.includes('path="/i/:token"'));
+  assert.ok(routerSrc.includes('path="/invite/:token"'));
   assert.ok(routerSrc.includes('path="/invitation/:slug"'));
   assert.ok(routerSrc.includes('path="/admin"'));
   assert.ok(routerSrc.includes('path="/acces-prive"'));
   assert.ok(routerSrc.includes('path="/scanner"'));
+  assert.ok(
+    routerSrc.includes('[UserRole.SUPER_ADMIN, UserRole.EVENT_MANAGER, UserRole.GATEKEEPER]'),
+    'Smart Scan doit être accessible à SUPER_ADMIN, EVENT_MANAGER et GATEKEEPER',
+  );
 }
 
 function testOriginRewritesDevPreviewToPublicOrigin() {

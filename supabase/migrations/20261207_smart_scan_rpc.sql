@@ -135,7 +135,7 @@ BEGIN
         'guestName', COALESCE(v_existing_log.details->>'guestName', v_inv.guest_name),
         'tableName', COALESCE(v_inv.metadata->>'tableName', ''),
         'invitationType', v_inv.invitation_type,
-        'validatedEntries', COALESCE((v_inv.metadata->>'validatedEntries')::integer, v_inv.validated_entries),
+        'validatedEntries', COALESCE((v_existing_log.details->>'validatedEntries')::integer, v_inv.validated_entries),
         'maxEntries', v_inv.max_entries,
         'shortCode', COALESCE(v_inv.short_code, '')
       );
