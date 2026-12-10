@@ -615,6 +615,53 @@ async function testWhatsappLandscapeBannerCropAndImageMode() {
   assert.equal(landscapeMeta.height, 630);
 }
 
+function testDirectWhatsappImageRestorationAndMultiStyleSupport() {
+  const ogServiceSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/services/invitationOgService.ts'),
+    'utf8',
+  );
+  assert.equal(
+    /^import\s+sharp\s+from\s+['"]sharp['"]/m.test(ogServiceSource),
+    false,
+    'invitationOgService.ts ne doit pas importer sharp statiquement au niveau module',
+  );
+  assert.ok(
+    !ogServiceSource.includes('const ogImageUrl =\n      !imageInfo.isDefault && !options?.preserveRawImageUrl'),
+    'og:image doit renvoyer directement URL photo résolue sans proxy cassant',
+  );
+  assert.ok(ogServiceSource.includes('designCfg.storyPhoto'));
+  assert.ok(ogServiceSource.includes('designCfg.backgroundImagePath'));
+
+  // Vérifie la normalisation d'un bundle RPC Prestige Wedding (storyPhoto + coverOgSignedUrl)
+  const prestigeBundle = normalizeRpcInvitationBundle({
+    event_snapshot: {
+      id: '22222222-2222-4222-8222-222222222222',
+      title: 'Mariage Prestige Test',
+      templateKey: 'prestige_wedding',
+      coverOgSignedUrl:
+        'https://hpmbyojbdhcfiohboafe.supabase.co/storage/v1/object/public/event-covers/222/cover/prestige.jpg',
+      storyPhoto: '22222222-2222-4222-8222-222222222222/story/portrait.jpg',
+    },
+    invitation: {
+      id: 'inv-prestige-1',
+      public_token: 'cn_prestigeToken1234567890',
+      guest_name: 'Invité Prestige',
+      status: 'active',
+    },
+  });
+  assert.ok(prestigeBundle);
+  assert.equal(
+    prestigeBundle.ev.cover_image_url,
+    'https://hpmbyojbdhcfiohboafe.supabase.co/storage/v1/object/public/event-covers/222/cover/prestige.jpg',
+  );
+  const prestigeDesign = prestigeBundle.ev.design_config as Record<string, unknown>;
+  assert.equal(prestigeDesign.templateKey, 'prestige_wedding');
+  assert.equal(
+    prestigeDesign.storyPhoto,
+    '22222222-2222-4222-8222-222222222222/story/portrait.jpg',
+  );
+}
+
 async function main() {
   testPersonalizedWhatsAppMessagesAreUniqueAndCacheBusted();
   testEventTypeVariantsAndPhoneFormatting();
@@ -622,9 +669,10 @@ async function main() {
   testFlexibleRpcNormalization();
   testDefaultCoverImageDimensionsAndApiOgRedirect();
   testVercelBotRewriteConfiguration();
+  testDirectWhatsappImageRestorationAndMultiStyleSupport();
   await testApiOgServerlessRoutingHandlesRewrittenPaths();
   await testWhatsappLandscapeBannerCropAndImageMode();
-  console.log('Tous les tests WhatsApp personnalisé + OpenGraph + Vercel ont réussi (8/8).');
+  console.log('Tous les tests WhatsApp personnalisé + OpenGraph + Vercel ont réussi (9/9).');
 }
 
 main().catch((err) => {

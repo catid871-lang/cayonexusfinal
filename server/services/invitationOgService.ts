@@ -1,6 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Request } from 'express';
-import sharp from 'sharp';
 import { loadSupabaseServerConfig } from '../config/supabaseServer.ts';
 
 const PUBLIC_TOKEN_RE = /^[a-zA-Z0-9_-]{12,128}$/;
@@ -9,6 +8,8 @@ const SLUG_OR_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
 const CACHE_VERSION_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const COVER_STORAGE_PATH_RE =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/cover\/[a-zA-Z0-9_.-]{8,128}\.(jpg|jpeg|png|webp|gif)$/i;
+const EVENT_MEDIA_STORAGE_PATH_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(cover|carousel|background|story)\/[a-zA-Z0-9_.-]{8,128}\.(jpg|jpeg|png|webp|gif)$/i;
 const HOST_HEADER_RE = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/;
 
 export const EVENT_MEDIA_BUCKET = 'event-media';
@@ -179,6 +180,7 @@ const MAX_REMOTE_COVER_BYTES = 12 * 1024 * 1024;
 export async function cropCoverImageToWhatsAppBanner(
   inputBuffer: Buffer,
 ): Promise<Buffer> {
+  const { default: sharp } = await import('sharp');
   const orientedBuffer = await sharp(inputBuffer, { failOn: 'none' })
     .rotate()
     .toBuffer();
@@ -383,10 +385,95 @@ function extractCoverCacheVersion(
   return '';
 }
 
+async function verifyPublicStorageObjectExists(publicUrl: string): Promise<boolean> {
+  try {
+    const res = await fetch(publicUrl, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return false;
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+    return !ct || ct.startsWith('image/');
+  } catch {
+    return false;
+  }
+}
+
+async function resolveStorageOrCloudinaryCandidate(input: {
+  rawCandidate: unknown;
+  eventId: string;
+  supaConfig: ReturnType<typeof loadSupabaseServerConfig>;
+  coverVersion: string;
+  allowPublicCoverBucketProbe?: boolean;
+}): Promise<string> {
+  const { rawCandidate, eventId, supaConfig, coverVersion, allowPublicCoverBucketProbe } = input;
+  const trimmed = typeof rawCandidate === 'string' ? rawCandidate.trim() : '';
+  if (!trimmed) return '';
+
+  if (isAllowedDirectCoverUrl(rawCandidate, supaConfig?.url)) {
+    const optimizedCloudinary = sanitizeLegacyCloudinaryOgUrl(trimmed);
+    return appendVersionQueryIfPublicUrl(optimizedCloudinary || trimmed, coverVersion);
+  }
+
+  const cloudinaryUrl = sanitizeLegacyCloudinaryOgUrl(trimmed);
+  if (cloudinaryUrl) {
+    return appendVersionQueryIfPublicUrl(cloudinaryUrl, coverVersion);
+  }
+
+  const mediaMatch = trimmed.match(EVENT_MEDIA_STORAGE_PATH_RE);
+  if (
+    !mediaMatch ||
+    (UUID_RE.test(eventId) && mediaMatch[1].toLowerCase() !== eventId.toLowerCase()) ||
+    !supaConfig
+  ) {
+    return '';
+  }
+
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
+  const serverKey = serviceKey || supaConfig.publishableKey;
+  const signedTtlSeconds = serviceKey ? 60 * 60 * 24 * 7 : 3600;
+  const supabaseClient = createClient(supaConfig.url, serverKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  if (allowPublicCoverBucketProbe && COVER_STORAGE_PATH_RE.test(trimmed)) {
+    const { data: pubData } = supabaseClient.storage
+      .from(EVENT_COVERS_PUBLIC_BUCKET)
+      .getPublicUrl(trimmed);
+    const candidatePubUrl = appendVersionQueryIfPublicUrl(pubData?.publicUrl ?? '', coverVersion);
+    if (
+      candidatePubUrl &&
+      isAllowedDirectCoverUrl(candidatePubUrl, supaConfig.url) &&
+      (await verifyPublicStorageObjectExists(candidatePubUrl))
+    ) {
+      return candidatePubUrl;
+    }
+  }
+
+  try {
+    const { data, error } = await supabaseClient.storage
+      .from(EVENT_MEDIA_BUCKET)
+      .createSignedUrl(trimmed, signedTtlSeconds);
+    if (
+      !error &&
+      data?.signedUrl &&
+      isValidSupabaseCoverSignedUrl(data.signedUrl, trimmed, supaConfig.url)
+    ) {
+      return data.signedUrl;
+    }
+  } catch {
+    // Repli ci-dessous
+  }
+
+  return '';
+}
+
 async function resolveCoverOgImageInfo(input: {
   rawCoverUrl?: unknown;
   rawCoverPath?: unknown;
   precomputedCoverOgSignedUrl?: unknown;
+  designConfig?: unknown;
   coverVersion?: string;
   eventId: string;
   origin: string;
@@ -395,6 +482,7 @@ async function resolveCoverOgImageInfo(input: {
     rawCoverUrl,
     rawCoverPath,
     precomputedCoverOgSignedUrl,
+    designConfig,
     coverVersion = '',
     eventId,
     origin,
@@ -436,47 +524,46 @@ async function resolveCoverOgImageInfo(input: {
         ? directCoverUrl
         : '';
   if (rawCover) {
-    const cloudinaryUrl = sanitizeLegacyCloudinaryOgUrl(rawCover);
-    if (cloudinaryUrl) {
+    const resolvedCover = await resolveStorageOrCloudinaryCandidate({
+      rawCandidate: rawCover,
+      eventId,
+      supaConfig,
+      coverVersion,
+      allowPublicCoverBucketProbe: true,
+    });
+    if (resolvedCover) {
       return {
-        url: appendVersionQueryIfPublicUrl(cloudinaryUrl, coverVersion),
+        url: resolvedCover,
         width: MIN_WHATSAPP_OG_WIDTH,
         height: MIN_WHATSAPP_OG_HEIGHT,
         isDefault: false,
       };
     }
+  }
 
-    const coverMatch = rawCover.match(COVER_STORAGE_PATH_RE);
-    if (
-      coverMatch &&
-      (!UUID_RE.test(eventId) || coverMatch[1].toLowerCase() === eventId.toLowerCase()) &&
-      supaConfig
-    ) {
-      const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
-      const serverKey = serviceKey || supaConfig.publishableKey;
-      const signedTtlSeconds = serviceKey ? 60 * 60 * 24 * 7 : 3600;
-      try {
-        const supabaseClient = createClient(supaConfig.url, serverKey, {
-          auth: { persistSession: false, autoRefreshToken: false },
-        });
-        const { data, error } = await supabaseClient.storage
-          .from(EVENT_MEDIA_BUCKET)
-          .createSignedUrl(rawCover, signedTtlSeconds);
-        if (
-          !error &&
-          data?.signedUrl &&
-          isValidSupabaseCoverSignedUrl(data.signedUrl, rawCover, supaConfig.url)
-        ) {
-          return {
-            url: data.signedUrl,
-            width: MIN_WHATSAPP_OG_WIDTH,
-            height: MIN_WHATSAPP_OG_HEIGHT,
-            isDefault: false,
-          };
-        }
-      } catch {
-        // Repli sur l'URL pré-calculée ou l'image par défaut.
-      }
+  // Repli compatible tous styles (Classique Cayo, Prestige Wedding, etc.)
+  // si seule une photo story/arrière-plan/galerie a été téléversée
+  const designCfg = isPlainRecord(designConfig) ? designConfig : {};
+  const galleryList = Array.isArray(designCfg.galleryPhotos) ? designCfg.galleryPhotos : [];
+  const stylePhotoFallbacks = [
+    designCfg.storyPhoto,
+    designCfg.backgroundImagePath,
+    ...galleryList.slice(0, 2),
+  ];
+  for (const fallbackCandidate of stylePhotoFallbacks) {
+    const resolvedFallback = await resolveStorageOrCloudinaryCandidate({
+      rawCandidate: fallbackCandidate,
+      eventId,
+      supaConfig,
+      coverVersion,
+    });
+    if (resolvedFallback) {
+      return {
+        url: resolvedFallback,
+        width: MIN_WHATSAPP_OG_WIDTH,
+        height: MIN_WHATSAPP_OG_HEIGHT,
+        isDefault: false,
+      };
     }
   }
 
@@ -515,8 +602,10 @@ async function fetchEventRowForOg(
   const isUuid = UUID_RE.test(cleanRef);
 
   const selectFull =
-    'id, name, event_type, starts_at, venue_name, cover_image_url, cover_image_path, invitation_config, updated_at, public_slug';
+    'id, name, event_type, starts_at, venue_name, cover_image_url, cover_image_path, invitation_config, design_config, updated_at, public_slug';
   const selectFallback =
+    'id, name, event_type, starts_at, venue_name, cover_image_path, invitation_config, design_config, updated_at, public_slug';
+  const selectMinimal =
     'id, name, event_type, starts_at, venue_name, cover_image_path, invitation_config, updated_at, public_slug';
 
   const queryColumn = isUuid ? 'id' : 'public_slug';
@@ -532,14 +621,29 @@ async function fetchEventRowForOg(
 
   const errCode = String(withUrlRes.error?.code ?? '');
   const errMsg = String(withUrlRes.error?.message ?? '').toLowerCase();
-  if (errCode === '42703' || errCode === 'PGRST204' || errMsg.includes('cover_image_url')) {
-    const fallbackRes = await supabaseClient
+  if (
+    errCode === '42703' ||
+    errCode === 'PGRST204' ||
+    errMsg.includes('cover_image_url') ||
+    errMsg.includes('design_config')
+  ) {
+    if (!errMsg.includes('design_config')) {
+      const fallbackRes = await supabaseClient
+        .from('events')
+        .select(selectFallback)
+        .eq(queryColumn, cleanRef)
+        .maybeSingle();
+      if (!fallbackRes.error && fallbackRes.data) {
+        return fallbackRes.data as Record<string, unknown>;
+      }
+    }
+    const minRes = await supabaseClient
       .from('events')
-      .select(selectFallback)
+      .select(selectMinimal)
       .eq(queryColumn, cleanRef)
       .maybeSingle();
-    if (!fallbackRes.error && fallbackRes.data) {
-      return fallbackRes.data as Record<string, unknown>;
+    if (!minRes.error && minRes.data) {
+      return minRes.data as Record<string, unknown>;
     }
   }
 
@@ -601,6 +705,14 @@ export function normalizeRpcInvitationBundle(
       cover_image_path:
         payload.cover_image_path ?? snap.coverPhoto ?? snap.cover_image_path ?? null,
       updated_at: payload.updated_at ?? snap.updated_at ?? null,
+      design_config: isPlainRecord(payload.design_config)
+        ? payload.design_config
+        : {
+            templateKey: snap.templateKey ?? 'classic_cayo',
+            storyPhoto: snap.storyPhoto ?? '',
+            backgroundImagePath: snap.backgroundImagePath ?? '',
+            galleryPhotos: Array.isArray(snap.galleryPhotos) ? snap.galleryPhotos : [],
+          },
       invitation_config: {
         coupleNames: snap.coupleNames ?? snap.title ?? '',
         eventDateLabel: snap.eventDateLabel ?? '',
@@ -644,6 +756,7 @@ export function normalizeRpcInvitationBundle(
     cover_image_url: payload.cover_image_url ?? null,
     cover_image_path: payload.cover_image_path ?? null,
     updated_at: payload.event_updated_at ?? payload.updated_at ?? null,
+    design_config: isPlainRecord(payload.design_config) ? payload.design_config : {},
     invitation_config: invCfg,
   };
 
@@ -683,9 +796,12 @@ async function fetchInvitationBundleViaRpc(
     const normalized = normalizeRpcInvitationBundle(legacyRpcRes.data);
     if (normalized) {
       const evId = String(normalized.ev.id ?? '').trim();
-      const hasCoverData =
-        Boolean(normalized.ev.cover_image_url) || Boolean(normalized.ev.cover_image_path);
-      if (evId && !hasCoverData) {
+      const invCfg = isPlainRecord(normalized.ev.invitation_config)
+        ? normalized.ev.invitation_config
+        : {};
+      const hasDirectCoverUrl =
+        Boolean(normalized.ev.cover_image_url) || Boolean(invCfg.coverOgSignedUrl);
+      if (evId && !hasDirectCoverUrl) {
         const enrichedEv = await fetchEventRowForOg(supabaseClient, evId).catch(() => null);
         if (enrichedEv) {
           normalized.ev = enrichedEv;
@@ -701,7 +817,21 @@ async function fetchInvitationBundleViaRpc(
   });
   if (!slugRpcRes.error && slugRpcRes.data) {
     const normalized = normalizeRpcInvitationBundle(slugRpcRes.data);
-    if (normalized) return normalized;
+    if (normalized) {
+      const evId = String(normalized.ev.id ?? '').trim();
+      const invCfg = isPlainRecord(normalized.ev.invitation_config)
+        ? normalized.ev.invitation_config
+        : {};
+      const hasDirectCoverUrl =
+        Boolean(normalized.ev.cover_image_url) || Boolean(invCfg.coverOgSignedUrl);
+      if (evId && !hasDirectCoverUrl) {
+        const enrichedEv = await fetchEventRowForOg(supabaseClient, evId).catch(() => null);
+        if (enrichedEv) {
+          normalized.ev = enrichedEv;
+        }
+      }
+      return normalized;
+    }
   }
 
   return null;
@@ -755,21 +885,14 @@ export async function buildEventOgMetadataByEventId(
       rawCoverUrl: ev.cover_image_url,
       rawCoverPath: ev.cover_image_path,
       precomputedCoverOgSignedUrl: invCfg.coverOgSignedUrl,
+      designConfig: ev.design_config,
       coverVersion,
       eventId: resolvedEventId,
       origin: cleanOrigin,
     });
 
     const resolvedSlug = String(ev.public_slug ?? (!isValidPublicTokenFormat(cleanEventId) && !UUID_RE.test(cleanEventId) ? cleanEventId : '')).trim();
-    const ogImageUrl =
-      !imageInfo.isDefault && !options?.preserveRawImageUrl
-        ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
-            token: cleanInviteRef || undefined,
-            slug: !cleanInviteRef ? resolvedSlug || undefined : undefined,
-            eventId: resolvedEventId,
-            versionParam: options?.versionParam || coverVersion,
-          })
-        : imageInfo.url;
+    const ogImageUrl = imageInfo.url;
     const baseTargetUrl =
       cleanInviteRef && isValidPublicTokenFormat(cleanInviteRef)
         ? `${cleanOrigin}/i/${encodeURIComponent(cleanInviteRef)}`
@@ -863,19 +986,13 @@ export async function buildInvitationOgMetadata(
         rawCoverUrl: ev.cover_image_url,
         rawCoverPath: ev.cover_image_path,
         precomputedCoverOgSignedUrl: invCfg.coverOgSignedUrl,
+        designConfig: ev.design_config,
         coverVersion,
         eventId: evId,
         origin: cleanOrigin,
       });
       const resolvedSlug = String(ev.public_slug ?? cleanRef).trim();
-      const ogImageUrl =
-        !imageInfo.isDefault && !options?.preserveRawImageUrl
-          ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
-              slug: resolvedSlug || cleanRef,
-              eventId: evId,
-              versionParam: options?.versionParam || coverVersion,
-            })
-          : imageInfo.url;
+      const ogImageUrl = imageInfo.url;
       const targetPath = resolvedSlug
         ? `${cleanOrigin}/invitation/${encodeURIComponent(resolvedSlug)}`
         : `${cleanOrigin}/`;
@@ -981,18 +1098,12 @@ export async function buildInvitationOgMetadata(
       rawCoverUrl: ev.cover_image_url,
       rawCoverPath: ev.cover_image_path,
       precomputedCoverOgSignedUrl: invCfg.coverOgSignedUrl,
+      designConfig: ev.design_config,
       coverVersion,
       eventId: String(ev.id ?? eventId),
       origin: cleanOrigin,
     });
-    const ogImageUrl =
-      !imageInfo.isDefault && !options?.preserveRawImageUrl
-        ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
-            token: resolvedToken,
-            eventId: String(ev.id ?? eventId),
-            versionParam: options?.versionParam || coverVersion,
-          })
-        : imageInfo.url;
+    const ogImageUrl = imageInfo.url;
 
     return {
       title: ogTitle.slice(0, 140),
