@@ -1,0 +1,368 @@
+/* ========================================================================== */
+/* CLASSIQUE CAYO — ANIMATIONS SCOPÉES (COUVERTURE CHORÉGRAPHIÉE + SCROLL)    */
+/* Strictement isolé sous .cayo-invitation-scope (aucun impact Prestige).     */
+/* Propriétés animées uniquement : opacity, transform, stroke-dashoffset,     */
+/* clip-path.                                                                 */
+/* ========================================================================== */
+
+.cayo-invitation-scope {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-soft: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --gold: #d6a954;
+  --reveal-dur: 700ms;
+  --reveal-shift: 16px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 1. RÉVÉLATIONS AU SCROLL (UNIQUEMENT SOUS html.js + mode public)           */
+/* -------------------------------------------------------------------------- */
+
+html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal] {
+  opacity: 0;
+  transform: translate3d(0, var(--reveal-shift), 0);
+  will-change: opacity, transform;
+  transition:
+    opacity var(--reveal-dur) var(--ease-out) var(--d, 0ms),
+    transform var(--reveal-dur) var(--ease-out) var(--d, 0ms);
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal='fade'] {
+  transform: none;
+  will-change: opacity;
+  transition: opacity var(--reveal-dur) var(--ease-out) var(--d, 0ms);
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal].is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal].is-settled {
+  will-change: auto;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 2. COUVERTURE — INTRO CHORÉGRAPHIÉE (~3.3s) + ZOOM LENT CONTINU (20s)      */
+/* -------------------------------------------------------------------------- */
+
+@keyframes cayoArchStrokeDraw {
+  from {
+    stroke-dashoffset: 1;
+    opacity: 0.35;
+  }
+  15% {
+    opacity: 0.95;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 0.9;
+  }
+}
+
+@keyframes cayoArchGlowSweep {
+  0% {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.92;
+  }
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    stroke-dashoffset: -0.15;
+    opacity: 0;
+  }
+}
+
+@keyframes cayoCoverPhotoSlowZoom {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.04) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cayoCoverFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cayoCoverFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cayoCoverAmpersand {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes cayoCoverArchCardEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes cayoCoverPhotoClipReveal {
+  from {
+    opacity: 0;
+    clip-path: inset(6% 0 0 0);
+    transform: scale(1.05);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+    transform: scale(1);
+  }
+}
+
+/* États initiaux cachés uniquement quand JS actif et intro non terminée */
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-veil,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-title,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-ornament-top,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-arch-card,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-photo,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-bottom-shade,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-name-left,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-amp,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-name-right,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-date,
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-ornament-bottom {
+  opacity: 0;
+}
+
+/* Trait d'arche dorée SVG (~6px autour de l'arche) */
+.cayo-arch-frame-svg {
+  position: absolute;
+  inset: -6px;
+  width: calc(100% + 12px);
+  height: calc(100% + 12px);
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2;
+}
+
+.cayo-arch-stroke {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  opacity: 0.9;
+}
+
+.cayo-arch-glow {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 0.12 0.88;
+  stroke-dashoffset: 1;
+  opacity: 0;
+}
+
+/* En studio previewMode, l'arche SVG reste discrète ou visible sans animation */
+.cayo-invitation-scope:not(.cayo-motion-enabled) .cayo-arch-frame-svg {
+  display: none;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-arch-stroke {
+  stroke-dashoffset: 1;
+  opacity: 0;
+}
+
+/* Séquence complète 0ms -> 3300ms déclenchée par .is-intro-active */
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-veil {
+  animation: cayoCoverFadeIn 650ms var(--ease-out) 0ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-title {
+  animation: cayoCoverFadeUp 700ms var(--ease-out) 150ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-ornament-top {
+  animation: cayoCoverFadeUp 650ms var(--ease-out) 350ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-arch-card {
+  animation: cayoCoverArchCardEnter 750ms var(--ease-out) 250ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-photo {
+  animation: cayoCoverPhotoClipReveal 1200ms var(--ease-out) 350ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-arch-stroke {
+  animation: cayoArchStrokeDraw 1250ms var(--ease-out) 500ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-arch-glow {
+  animation: cayoArchGlowSweep 950ms var(--ease-soft) 1400ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-bottom-shade {
+  animation: cayoCoverFadeIn 800ms var(--ease-out) 1350ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-name-left {
+  animation: cayoCoverFadeUp 750ms var(--ease-out) 1550ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-amp {
+  animation: cayoCoverAmpersand 650ms var(--ease-out) 1850ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-name-right {
+  animation: cayoCoverFadeUp 750ms var(--ease-out) 2050ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-date {
+  animation: cayoCoverFadeUp 650ms var(--ease-out) 2450ms both;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-active .cayo-cover-ornament-bottom {
+  animation: cayoCoverFadeUp 600ms var(--ease-out) 2700ms both;
+}
+
+/* Après ~3.3s (ou si déjà scrollé), tous les éléments restent visibles sans rejouer l'intro */
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-intro-done .cayo-cover-photo {
+  animation: cayoCoverPhotoSlowZoom 20000ms ease-in-out 0ms infinite alternate;
+}
+
+/* Pause du zoom continu quand la couverture quitte le viewport ou l'onglet est caché */
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-cover-paused .cayo-cover-photo {
+  animation-play-state: paused !important;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. MICRO-INTERACTIONS SOBRES                                               */
+/* -------------------------------------------------------------------------- */
+
+.cayo-btn-gold {
+  transition:
+    transform 140ms var(--ease-out),
+    filter 180ms var(--ease-soft);
+}
+
+.cayo-btn-gold:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.cayo-btn-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  transition: opacity 200ms var(--ease-soft);
+}
+
+@keyframes cayoBtnLabelFade {
+  0% {
+    opacity: 0.25;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.cayo-btn-label.is-feedback-changed {
+  animation: cayoBtnLabelFade 200ms var(--ease-soft) both;
+}
+
+.cayo-check-icon {
+  opacity: 0;
+  transform: scale(0.8);
+  transition:
+    opacity 150ms var(--ease-soft),
+    transform 150ms var(--ease-out);
+}
+
+.cayo-check-icon.is-checked {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.cayo-carousel-slide {
+  opacity: 0;
+  transition: opacity 400ms var(--ease-soft);
+}
+
+.cayo-carousel-slide.is-active {
+  opacity: 1;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. PREFERS-REDUCED-MOTION : TOUT IMMÉDIATEMENT VISIBLE (1ms), SANS ZOOM    */
+/* -------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal],
+  html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal='fade'] {
+    opacity: 1 !important;
+    transform: none !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+    will-change: auto !important;
+  }
+
+  html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover *,
+  html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover *::before,
+  html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+
+  html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover .cayo-cover-photo {
+    animation: none !important;
+    clip-path: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
+
+  .cayo-arch-stroke,
+  .cayo-arch-glow {
+    animation: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+
+  .cayo-arch-glow {
+    opacity: 0 !important;
+  }
+
+  .cayo-carousel-slide,
+  .cayo-check-icon,
+  .cayo-btn-gold,
+  .cayo-btn-label {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+  }
+}

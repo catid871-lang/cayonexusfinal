@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -25,13 +25,8 @@ import {
   sanitizeEventMusicUrl,
 } from '../../services/mediaService';
 import { resolveShareableAppOrigin } from '../../lib/whatsappInvitation';
-import {
-  ANIMATION_DISTANCES,
-  ANIMATION_EASINGS,
-  ANIMATION_OPACITIES,
-  ANIMATION_TIMINGS,
-  SCROLL_OBSERVER_CONFIG,
-} from './animated/animationConfig';
+import './classicCayoAnimations.css';
+import { initClassicCayoAnimations } from '../../lib/classicCayoAnimations';
 import {
   CalligraphicLoopDivider,
   ClockCircleIllustration,
@@ -146,212 +141,9 @@ function splitFirstAndLastName(namePart: string): { firstName: string; lastName:
   };
 }
 
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return false;
-    }
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = () => setReduced(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  return reduced;
+function revealDelay(ms: number): React.CSSProperties {
+  return { ['--d' as string]: `${ms}ms` } as React.CSSProperties;
 }
-
-interface RevealContextValue {
-  revealed: boolean;
-  previewMode: boolean;
-  reducedMotion: boolean;
-}
-
-const RevealContext = createContext<RevealContextValue>({
-  revealed: true,
-  previewMode: true,
-  reducedMotion: false,
-});
-
-const RevealSection: React.FC<{
-  children: React.ReactNode;
-  previewMode?: boolean;
-  className?: string;
-  style?: React.CSSProperties;
-  innerRef?: React.RefObject<HTMLElement | null>;
-  initialRevealed?: boolean;
-}> = ({ children, previewMode = false, className = '', style, innerRef, initialRevealed = false }) => {
-  const localRef = useRef<HTMLElement | null>(null);
-  const reducedMotion = usePrefersReducedMotion();
-  const [revealed, setRevealed] = useState(previewMode || initialRevealed);
-
-  useEffect(() => {
-    if (previewMode || initialRevealed || revealed) return;
-    const node = localRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
-      setRevealed(true);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const isTallVisible =
-            entry.isIntersecting &&
-            entry.boundingClientRect.top <= window.innerHeight * 0.8;
-          if (
-            entry.isIntersecting &&
-            (entry.intersectionRatio >= SCROLL_OBSERVER_CONFIG.cardTriggerThreshold || isTallVisible)
-          ) {
-            setRevealed(true);
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      {
-        threshold: [0.1, SCROLL_OBSERVER_CONFIG.cardTriggerThreshold],
-        rootMargin: '0px 0px -10px 0px',
-      },
-    );
-
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [previewMode, initialRevealed, revealed]);
-
-  const animatedStyle: React.CSSProperties = previewMode
-    ? style ?? {}
-    : {
-        opacity: revealed
-          ? ANIMATION_OPACITIES.scrollCardFinal
-          : ANIMATION_OPACITIES.scrollCardInitial,
-        transform:
-          revealed || reducedMotion
-            ? 'translate3d(0, 0, 0)'
-            : `translate3d(0, ${ANIMATION_DISTANCES.scrollCardTranslateY}px, 0)`,
-        transitionProperty: 'transform, opacity',
-        transitionDuration: `${
-          reducedMotion
-            ? ANIMATION_TIMINGS.reducedMotionFadeMs
-            : ANIMATION_TIMINGS.scrollRevealDurationMs
-        }ms`,
-        transitionTimingFunction: ANIMATION_EASINGS.easeOut,
-        willChange: revealed ? 'auto' : 'transform, opacity',
-        ...style,
-      };
-
-  return (
-    <RevealContext.Provider value={{ revealed: previewMode || revealed, previewMode, reducedMotion }}>
-      <section
-        ref={(el) => {
-          localRef.current = el;
-          if (innerRef) {
-            innerRef.current = el;
-          }
-        }}
-        className={className}
-        style={animatedStyle}
-      >
-        {children}
-      </section>
-    </RevealContext.Provider>
-  );
-};
-
-const RevealGroup: React.FC<{
-  children: React.ReactNode;
-  previewMode?: boolean;
-  className?: string;
-  style?: React.CSSProperties;
-  threshold?: number;
-}> = ({
-  children,
-  previewMode = false,
-  className = '',
-  style,
-  threshold = SCROLL_OBSERVER_CONFIG.cardTriggerThreshold,
-}) => {
-  const groupRef = useRef<HTMLDivElement | null>(null);
-  const reducedMotion = usePrefersReducedMotion();
-  const [revealed, setRevealed] = useState(previewMode);
-
-  useEffect(() => {
-    if (previewMode || revealed) return;
-    const node = groupRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
-      setRevealed(true);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const isTopInside =
-            entry.isIntersecting &&
-            entry.boundingClientRect.top <= window.innerHeight * 0.85;
-          if (
-            entry.isIntersecting &&
-            (entry.intersectionRatio >= threshold || isTopInside)
-          ) {
-            setRevealed(true);
-            observer.disconnect();
-            break;
-          }
-        }
-      },
-      { threshold: [0.08, threshold], rootMargin: '0px 0px -10px 0px' },
-    );
-
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [previewMode, revealed, threshold]);
-
-  return (
-    <RevealContext.Provider value={{ revealed: previewMode || revealed, previewMode, reducedMotion }}>
-      <div ref={groupRef} className={className} style={style}>
-        {children}
-      </div>
-    </RevealContext.Provider>
-  );
-};
-
-const RevealItem: React.FC<{
-  children: React.ReactNode;
-  order?: number;
-  className?: string;
-}> = ({ children, order = 0, className = '' }) => {
-  const { revealed, previewMode, reducedMotion } = useContext(RevealContext);
-
-  if (previewMode) {
-    return <div className={className}>{children}</div>;
-  }
-
-  const duration = reducedMotion
-    ? ANIMATION_TIMINGS.reducedMotionFadeMs
-    : ANIMATION_TIMINGS.scrollRevealDurationMs;
-  const delay = reducedMotion ? 0 : order * ANIMATION_TIMINGS.scrollItemStaggerMs;
-  const offsetY = reducedMotion ? 0 : ANIMATION_DISTANCES.scrollItemTranslateY;
-
-  return (
-    <div
-      className={className}
-      style={{
-        opacity: revealed ? 1 : 0,
-        transform: revealed ? 'translate3d(0, 0, 0)' : `translate3d(0, ${offsetY}px, 0)`,
-        transitionProperty: 'transform, opacity',
-        transitionDuration: `${duration}ms`,
-        transitionDelay: `${delay}ms`,
-        transitionTimingFunction: ANIMATION_EASINGS.easeOut,
-      }}
-    >
-      {children}
-    </div>
-  );
-};
 
 interface InvitationCardRendererProps {
   invitation: PublicInvitationRecord;
@@ -427,11 +219,14 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [rsvpFeedback, setRsvpFeedback] = useState<string | null>(null);
   const [drinksFeedback, setDrinksFeedback] = useState<string | null>(null);
+  const [rsvpBtnConfirmed, setRsvpBtnConfirmed] = useState(false);
+  const [drinksBtnSent, setDrinksBtnSent] = useState(false);
 
   const [guestbookAuthor, setGuestbookAuthor] = useState(invitation.guestDisplayName);
   const [guestbookMessage, setGuestbookMessage] = useState('');
   const [sendingGuestbook, setSendingGuestbook] = useState(false);
   const [guestbookFeedback, setGuestbookFeedback] = useState<string | null>(null);
+  const [guestbookBtnSent, setGuestbookBtnSent] = useState(false);
 
   const [resolvedMusicUrl, setResolvedMusicUrl] = useState<string>(() =>
     previewMode ? '' : sanitizeEventMusicUrl(ev.backgroundMusicUrl),
@@ -442,6 +237,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
   const musicMutedByUserRef = useRef(false);
   const musicFallbackAttemptedRef = useRef(false);
 
+  const scopeRef = useRef<HTMLDivElement | null>(null);
   const qrSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -554,23 +350,10 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
   const activePhoto = photos.length > 0 ? photos[photoIdx % photos.length] : null;
   const backdropPhoto = resolvedBackground || heroPhoto || activePhoto;
 
-  // Apparition douce d'ouverture (uniquement sur l'invitation publique) :
-  // Photo de fond seule au tout début, puis entrée progressive et calme de la couverture (sans jamais disparaître ensuite)
-  const heroSectionRef = useRef<HTMLElement | null>(null);
-  const reducedMotion = usePrefersReducedMotion();
-  const [heroRevealed, setHeroRevealed] = useState<boolean>(() => {
-    if (previewMode) return true;
-    if (typeof window !== 'undefined') {
-      if (
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      ) {
-        return true;
-      }
-      if (window.scrollY > 24) return true;
-    }
-    return false;
-  });
+  useEffect(() => {
+    if (previewMode || !scopeRef.current) return;
+    return initClassicCayoAnimations(scopeRef.current);
+  }, [previewMode]);
 
   // Préchargement de Photo A et Photo B dès le montage
   useEffect(() => {
@@ -755,50 +538,8 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
     }
   };
 
-  useEffect(() => {
-    if (previewMode || reducedMotion) {
-      setHeroRevealed(true);
-      return;
-    }
-    if (!heroLoop) {
-      setHeroRevealed(true);
-      return;
-    }
-    if (heroRevealed) return;
-
-    let raf1 = 0;
-    let raf2 = 0;
-    const timerId = window.setTimeout(() => {
-      raf1 = window.requestAnimationFrame(() => {
-        raf2 = window.requestAnimationFrame(() => {
-          setHeroRevealed(true);
-        });
-      });
-    }, ANIMATION_TIMINGS.heroBackdropInitialDelayMs);
-
-    return () => {
-      window.clearTimeout(timerId);
-      if (raf1) window.cancelAnimationFrame(raf1);
-      if (raf2) window.cancelAnimationFrame(raf2);
-    };
-  }, [previewMode, reducedMotion, heroLoop, heroRevealed]);
-
-  const showCover = previewMode || reducedMotion || heroRevealed;
-  const makeHeroRevealStyle = (
-    offsetY: number,
-    delayMs = 0,
-    durationMs: number = ANIMATION_TIMINGS.heroEntranceDurationMs,
-  ): React.CSSProperties =>
-    previewMode || reducedMotion
-      ? {}
-      : {
-          opacity: showCover ? 1 : 0,
-          transform: showCover ? 'translate3d(0, 0, 0)' : `translate3d(0, ${offsetY}px, 0)`,
-          transitionProperty: 'transform, opacity',
-          transitionDuration: `${durationMs}ms`,
-          transitionDelay: `${showCover ? delayMs : 0}ms`,
-          transitionTimingFunction: ANIMATION_EASINGS.easeOut,
-        };
+  const _heroLoop = heroLoop;
+  void _heroLoop;
 
   const softDrinks = (invitation.drinksSnapshot ?? []).filter((d) => d.category === 'soft');
   const alcoholDrinks = (invitation.drinksSnapshot ?? []).filter((d) => d.category === 'alcohol');
@@ -828,6 +569,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
     if (previewMode || !onSubmitRsvpAndDrinks) {
       setRsvpStatus(nextRsvp);
       setConfirmChecked(nextRsvp === 'confirmed');
+      setRsvpBtnConfirmed(nextRsvp === 'confirmed');
       setRsvpFeedback(
         nextRsvp === 'confirmed'
           ? `Aperçu : présence confirmée (${effectiveAttending} pers.).`
@@ -837,6 +579,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
     }
     setSavingRsvp(true);
     setRsvpFeedback(null);
+    setRsvpBtnConfirmed(false);
     try {
       await onSubmitRsvpAndDrinks(
         nextRsvp,
@@ -846,12 +589,14 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
       );
       setRsvpStatus(nextRsvp);
       setConfirmChecked(nextRsvp === 'confirmed');
+      setRsvpBtnConfirmed(nextRsvp === 'confirmed');
       setRsvpFeedback(
         nextRsvp === 'confirmed'
           ? `Présence confirmée pour ${effectiveAttending} personne(s).`
           : 'Absence enregistrée. Merci de nous avoir prévenus.',
       );
     } catch {
+      setRsvpBtnConfirmed(false);
       setRsvpFeedback('Impossible d’enregistrer votre réponse pour le moment.');
     } finally {
       setSavingRsvp(false);
@@ -881,6 +626,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
 
   const toggleDrink = (label: string) => {
     setDrinksFeedback(null);
+    setDrinksBtnSent(false);
     setSelectedDrinks((prev) =>
       prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label],
     );
@@ -890,11 +636,13 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
     const effectiveRsvp = rsvpStatus === 'declined' ? 'declined' : 'confirmed';
     const effectiveAttending = effectiveRsvp === 'confirmed' ? attendingCount : 0;
     if (previewMode || !onSubmitRsvpAndDrinks) {
+      setDrinksBtnSent(true);
       setDrinksFeedback('Aperçu : préférences de boissons sélectionnées.');
       return;
     }
     setSavingRsvp(true);
     setDrinksFeedback(null);
+    setDrinksBtnSent(false);
     try {
       await onSubmitRsvpAndDrinks(
         effectiveRsvp,
@@ -904,8 +652,10 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
       );
       setRsvpStatus(effectiveRsvp);
       setConfirmChecked(effectiveRsvp === 'confirmed');
+      setDrinksBtnSent(true);
       setDrinksFeedback('Vos choix de boissons ont bien été enregistrés.');
     } catch {
+      setDrinksBtnSent(false);
       setDrinksFeedback('Impossible d’enregistrer vos choix de boissons.');
     } finally {
       setSavingRsvp(false);
@@ -919,20 +669,24 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
       return;
     }
     if (previewMode || !onSubmitGuestbook) {
+      setGuestbookBtnSent(true);
       setGuestbookFeedback('Aperçu : votre message sera ajouté au livre d’or.');
       setGuestbookMessage('');
       return;
     }
     setSendingGuestbook(true);
     setGuestbookFeedback(null);
+    setGuestbookBtnSent(false);
     try {
       await onSubmitGuestbook(
         guestbookAuthor.trim() || invitation.guestDisplayName,
         guestbookMessage.trim(),
       );
       setGuestbookMessage('');
+      setGuestbookBtnSent(true);
       setGuestbookFeedback('Merci infiniment ! Votre mot a été enregistré.');
     } catch {
+      setGuestbookBtnSent(false);
       setGuestbookFeedback('Impossible d’envoyer votre message pour le moment.');
     } finally {
       setSendingGuestbook(false);
@@ -970,13 +724,17 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
 
   return (
     <div
+      ref={scopeRef}
       className={`cayo-invitation-scope relative min-h-full w-full ${
-        previewMode ? '' : 'overflow-x-clip'
+        previewMode ? '' : 'cayo-motion-enabled overflow-x-clip'
       }`}
-      style={{
-        backgroundColor: tokens.shellBg,
-        fontFamily: 'var(--font-invitation-sans)',
-      }}
+      style={
+        {
+          backgroundColor: tokens.shellBg,
+          fontFamily: 'var(--font-invitation-sans)',
+          ['--gold' as string]: tokens.accentGold,
+        } as React.CSSProperties
+      }
     >
       {/* Arrière-plan photo fixe pleine largeur du haut jusqu'en bas (sans barres latérales sur les côtés) */}
       <div
@@ -1048,29 +806,23 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
           {/* SECTION 1 — COUVERTURE                                           */}
           {/* ================================================================ */}
           <header
-            ref={heroSectionRef}
-            className={`relative ${rx('-mx-3 px-1.5', '-mx-3 sm:-mx-4 px-1.5 sm:px-2.5')} pt-4 pb-6 text-center text-white`}
+            data-cayo-cover="true"
+            className={`cayo-cover relative ${rx('-mx-3 px-1.5', '-mx-3 sm:-mx-4 px-1.5 sm:px-2.5')} pt-4 pb-6 text-center text-white`}
           >
             {/* Voile chaud dégradé sur le haut pour la lisibilité sans couper les côtés */}
             <div
-              className="pointer-events-none absolute inset-0"
+              className="cayo-cover-veil pointer-events-none absolute inset-0"
               style={{
                 background:
                   'linear-gradient(180deg, rgba(46,32,21,0.56) 0%, rgba(46,32,21,0.16) 52%, rgba(46,32,21,0.28) 100%)',
-                ...makeHeroRevealStyle(0, 0, ANIMATION_TIMINGS.heroEntranceDurationMs + 50),
               }}
               aria-hidden="true"
             />
 
             <div className="relative z-10">
-              <div
-                style={makeHeroRevealStyle(
-                  ANIMATION_DISTANCES.heroTitleTranslateY,
-                  ANIMATION_TIMINGS.heroElementStaggerMs * 0.7,
-                )}
-              >
+              <div>
                 <h1
-                  className={`${rx(
+                  className={`cayo-cover-title ${rx(
                     'text-[50px]',
                     'text-[50px] sm:text-[58px]',
                   )} leading-[0.9] font-normal tracking-normal text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.42)]`}
@@ -1079,17 +831,30 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                   Invitation
                 </h1>
 
-                <CoverCalligraphicDivider
-                  color="#FFFFFF"
-                  width={isMobileForced ? 242 : 254}
-                  className="mt-0.5 mb-5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.35)]"
-                />
+                <div className="cayo-cover-ornament-top">
+                  <CoverCalligraphicDivider
+                    color="#FFFFFF"
+                    width={isMobileForced ? 242 : 254}
+                    className="mt-0.5 mb-5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.35)]"
+                  />
+                </div>
               </div>
 
               {/* Grande photographie des mariés : cadre généreux, angles haut-gauche & bas-droite carrés, haut-droite & bas-gauche arrondis */}
-              <div className="px-0">
+              <div className="relative px-0">
+                <svg
+                  data-cayo-arch-svg="true"
+                  className="cayo-arch-frame-svg"
+                  viewBox="0 0 432 582"
+                  aria-hidden="true"
+                >
+                  <path className="cayo-arch-stroke" pathLength={1} d="" />
+                  <path className="cayo-arch-glow" pathLength={1} d="" />
+                </svg>
+
                 <div
-                  className={`relative w-full overflow-hidden shadow-[0_14px_34px_rgba(0,0,0,0.36)] ${
+                  data-cayo-arch-box="true"
+                  className={`cayo-cover-arch-card relative w-full overflow-hidden shadow-[0_14px_34px_rgba(0,0,0,0.36)] ${
                     isMobileForced
                       ? 'aspect-[3/4.45] min-h-[505px]'
                       : 'aspect-[3/4.4] min-h-[515px] sm:min-h-[570px]'
@@ -1100,23 +865,19 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     borderBottomLeftRadius: '170px 245px',
                     borderBottomRightRadius: '0px',
                     backgroundColor: '#2F2620',
-                    ...makeHeroRevealStyle(
-                      ANIMATION_DISTANCES.heroArchCardTranslateY,
-                      ANIMATION_TIMINGS.heroElementStaggerMs * 1.3,
-                      ANIMATION_TIMINGS.heroEntranceDurationMs + 50,
-                    ),
                   }}
                 >
                   {heroPhoto ? (
                     <img
+                      data-cayo-arch-img="true"
                       src={heroPhoto}
                       alt={ev.coupleNames || ev.title}
                       referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover object-[50%_18%]"
+                      className="cayo-cover-photo h-full w-full object-cover object-[50%_18%]"
                     />
                   ) : (
                     <div
-                      className="h-full w-full flex items-center justify-center"
+                      className="cayo-cover-photo h-full w-full flex items-center justify-center"
                       style={{
                         background: `radial-gradient(circle at 50% 40%, ${tokens.accentGold}36, #2E2017 75%)`,
                       }}
@@ -1127,7 +888,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
 
                   {/* Voile sombre doux en bas pour faire ressortir la calligraphie blanche */}
                   <div
-                    className="pointer-events-none absolute inset-x-0 bottom-0 h-60"
+                    className="cayo-cover-bottom-shade pointer-events-none absolute inset-x-0 bottom-0 h-60"
                     style={{
                       background:
                         'linear-gradient(180deg, rgba(16,12,10,0) 0%, rgba(16,12,10,0.44) 48%, rgba(12,9,8,0.84) 100%)',
@@ -1140,16 +901,12 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       'inset-x-3 bottom-2.5',
                       'inset-x-3 sm:inset-x-4 bottom-2.5 sm:bottom-3.5',
                     )} text-white`}
-                    style={makeHeroRevealStyle(
-                      ANIMATION_DISTANCES.heroInnerTextTranslateY,
-                      ANIMATION_TIMINGS.heroElementStaggerMs * 2.5,
-                    )}
                   >
                     {rightSplit ? (
                       <div className="relative">
                         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-0">
                           {/* Mariée / premier nom (positionné plus haut à gauche) */}
-                          <div className="min-w-0 pl-2 text-center pb-14 sm:pb-16">
+                          <div className="cayo-cover-name-left min-w-0 pl-2 text-center pb-14 sm:pb-16">
                             <p
                               className={`${rx(
                                 'text-[34px]',
@@ -1174,7 +931,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
 
                           {/* Esperluette centrale calligraphiée et décalée en diagonale entre les deux noms */}
                           <span
-                            className={`${rx(
+                            className={`cayo-cover-amp ${rx(
                               'text-[36px]',
                               'text-[36px] sm:text-[42px]',
                             )} leading-none pb-9 sm:pb-10 -mx-0.5 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.72)]`}
@@ -1184,7 +941,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                           </span>
 
                           {/* Marié / second nom (positionné plus bas à droite) */}
-                          <div className="min-w-0 text-center pb-1">
+                          <div className="cayo-cover-name-right min-w-0 text-center pb-1">
                             <p
                               className={`${rx(
                                 'text-[35px]',
@@ -1210,7 +967,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
 
                         {coverDateDisplay && (
                           <p
-                            className={`mt-2 ml-auto max-w-[74%] ${rx(
+                            className={`cayo-cover-date mt-2 ml-auto max-w-[74%] ${rx(
                               'pr-1 text-[19px]',
                               'pr-1 sm:pr-2 text-[19px] sm:text-[23px]',
                             )} leading-tight text-right text-white drop-shadow-[0_2px_5px_rgba(0,0,0,0.7)]`}
@@ -1220,7 +977,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                           </p>
                         )}
 
-                        <div className="mt-1 flex justify-end pr-0.5">
+                        <div className="cayo-cover-ornament-bottom mt-1 flex justify-end pr-0.5">
                           <CoverCalligraphicDivider
                             color="#FFFFFF"
                             width={isMobileForced ? 154 : 168}
@@ -1231,7 +988,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       </div>
                     ) : (
                       <div className="relative">
-                        <div className="pl-5 pb-6 text-center">
+                        <div className="cayo-cover-name-left pl-5 pb-6 text-center">
                           <p
                             className={`${rx(
                               'text-[34px]',
@@ -1252,7 +1009,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                         </div>
                         {coverDateDisplay && (
                           <p
-                            className={`mt-1 ml-auto max-w-[74%] ${rx(
+                            className={`cayo-cover-date mt-1 ml-auto max-w-[74%] ${rx(
                               'pr-1 text-[19px]',
                               'pr-1 sm:pr-2 text-[19px] sm:text-[23px]',
                             )} leading-tight text-right text-white drop-shadow-[0_2px_5px_rgba(0,0,0,0.7)]`}
@@ -1261,7 +1018,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                             {coverDateDisplay}
                           </p>
                         )}
-                        <div className="mt-1 flex justify-end pr-0.5">
+                        <div className="cayo-cover-ornament-bottom mt-1 flex justify-end pr-0.5">
                           <CoverCalligraphicDivider
                             color="#FFFFFF"
                             width={isMobileForced ? 154 : 168}
@@ -1282,25 +1039,12 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
             {/* ================================================================ */}
             {/* SECTIONS 2 & 3 UNIFIÉES — PRÉSENTATION INVITÉ & SOIRÉE           */}
             {/* ================================================================ */}
-            <RevealSection
-              previewMode={previewMode}
-              initialRevealed
+            <section
               className={`rounded-none ${rx('px-3.5 pt-2.5 pb-8', 'px-4 sm:px-6 pt-3 pb-9')} text-center shadow-[0_6px_22px_rgba(0,0,0,0.12)]`}
-              style={{
-                ...panelSurfaceStyle,
-                ...makeHeroRevealStyle(
-                  ANIMATION_DISTANCES.heroBottomStripTranslateY,
-                  ANIMATION_TIMINGS.heroElementStaggerMs * 2.1,
-                ),
-              }}
+              style={panelSurfaceStyle}
             >
               {/* Nom de l'invité collé en haut du panneau */}
-              <div
-                style={makeHeroRevealStyle(
-                  ANIMATION_DISTANCES.heroInnerTextTranslateY,
-                  ANIMATION_TIMINGS.heroElementStaggerMs * 2.7,
-                )}
-              >
+              <div data-reveal="" style={revealDelay(0)}>
                 <h2
                   className={`${rx('text-[25px]', 'text-[25px] sm:text-[28px]')} font-bold tracking-[-0.01em] leading-tight`}
                   style={{
@@ -1326,8 +1070,8 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                 </div>
               </div>
 
-              <RevealGroup previewMode={previewMode} threshold={0.18}>
-                <RevealItem order={0}>
+              <div>
+                <div data-reveal="" style={revealDelay(90)}>
                   <p
                     className="mt-1 text-[14.5px] sm:text-[15px] font-normal leading-[1.46] max-w-[332px] mx-auto whitespace-pre-line"
                     style={{ fontFamily: 'var(--font-invitation-sans)', color: tokens.ink }}
@@ -1335,10 +1079,14 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     {ev.introText?.trim() ||
                       'Les familles ont l’immense joie de vous convier à partager ce moment unique et précieux à nos côtés.'}
                   </p>
-                </RevealItem>
+                </div>
 
                 {(ev.storyText?.trim() || resolvedStoryPhoto || rawGallery.length > 1) && (
-                  <RevealItem order={1} className="mt-5 pt-4 border-t border-black/10 space-y-4">
+                  <div
+                    data-reveal=""
+                    style={revealDelay(170)}
+                    className="mt-5 pt-4 border-t border-black/10 space-y-4"
+                  >
                     {ev.storyText?.trim() && ev.storyText.trim() !== ev.introText?.trim() && (
                       <p
                         className="text-[13.5px] leading-relaxed max-w-[350px] mx-auto whitespace-pre-line"
@@ -1366,19 +1114,26 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                         onMouseLeave={() => setCarouselPaused(false)}
                       >
                         <div className="relative mx-auto max-w-[260px] aspect-[4/4.2] overflow-hidden border border-black/15 shadow-sm">
-                          <img
-                            src={activePhoto!}
-                            alt={ev.coupleNames}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover object-[50%_20%]"
-                          />
+                          {photos.map((photoUrl, idx) => (
+                            <img
+                              key={`${photoUrl}_${idx}`}
+                              src={photoUrl}
+                              alt={ev.coupleNames}
+                              referrerPolicy="no-referrer"
+                              className={`cayo-carousel-slide absolute inset-0 h-full w-full object-cover object-[50%_20%] ${
+                                idx === photoIdx % photos.length
+                                  ? 'is-active z-[1]'
+                                  : 'z-0 pointer-events-none'
+                              }`}
+                            />
+                          ))}
                           <button
                             type="button"
                             onClick={() =>
                               setPhotoIdx((i) => (i - 1 + photos.length) % photos.length)
                             }
                             aria-label="Photo précédente"
-                            className="absolute left-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/65 cursor-pointer"
+                            className="absolute left-2 top-1/2 z-10 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/65 cursor-pointer"
                           >
                             <ChevronLeft className="h-4 w-4" />
                           </button>
@@ -1386,25 +1141,23 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                             type="button"
                             onClick={() => setPhotoIdx((i) => (i + 1) % photos.length)}
                             aria-label="Photo suivante"
-                            className="absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/65 cursor-pointer"
+                            className="absolute right-2 top-1/2 z-10 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/65 cursor-pointer"
                           >
                             <ChevronRight className="h-4 w-4" />
                           </button>
                         </div>
                       </div>
                     )}
-                  </RevealItem>
+                  </div>
                 )}
-              </RevealGroup>
+              </div>
 
               {/* Partie Soirée dans le prolongement direct du panneau avec ses deux barres verticales noires */}
-              <RevealGroup
-                previewMode={previewMode}
-                threshold={0.14}
+              <div
                 className={`mt-10 sm:mt-12 mx-1 sm:mx-2 border-x-[3.5px] ${rx('px-2', 'px-2 sm:px-4')} pt-8 pb-3`}
                 style={{ borderColor: hexToRgba(tokens.ink, 0.92) }}
               >
-                <RevealItem order={0}>
+                <div data-reveal="" style={revealDelay(0)}>
                   <h2
                     className={`${rx('text-[58px]', 'text-[58px] sm:text-[66px]')} leading-[0.86] font-normal`}
                     style={{
@@ -1423,9 +1176,9 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       {ev.ceremonyTitle.trim()}
                     </p>
                   )}
-                </RevealItem>
+                </div>
 
-                <RevealItem order={1}>
+                <div data-reveal="" style={revealDelay(80)}>
                   <div className="mt-1 mb-5">
                     <StationeryDivider
                       style={ornamentStyle}
@@ -1434,12 +1187,12 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       withHeart
                     />
                   </div>
-                </RevealItem>
+                </div>
 
                 {/* Lignes horizontales [Icône circulaire | fine barre verticale noire | Texte] */}
                 <div className="mt-5 max-w-[318px] mx-auto space-y-6 text-left">
                   {/* Heure */}
-                  <RevealItem order={2}>
+                  <div data-reveal="" style={revealDelay(150)}>
                     <div className="flex items-stretch gap-2.5">
                       <div
                         className="shrink-0 flex items-center pr-2.5 py-0.5 border-r"
@@ -1472,10 +1225,10 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                           )}
                       </div>
                     </div>
-                  </RevealItem>
+                  </div>
 
                   {/* Adresse */}
-                  <RevealItem order={3}>
+                  <div data-reveal="" style={revealDelay(220)}>
                     <div className="flex items-stretch gap-2.5">
                       <div
                         className="shrink-0 flex items-center pr-2.5 py-0.5 border-r"
@@ -1532,11 +1285,11 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                         )}
                       </div>
                     </div>
-                  </RevealItem>
+                  </div>
 
                   {/* Référence */}
                   {(displayReference || isSafeHttpsUrl(ev.ceremonyMapsUrl)) && (
-                    <RevealItem order={4}>
+                    <div data-reveal="" style={revealDelay(290)}>
                       <div className="flex items-stretch gap-2.5">
                         <div
                           className="shrink-0 flex items-center pr-2.5 py-0.5 border-r"
@@ -1573,13 +1326,17 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                             )}
                         </div>
                       </div>
-                    </RevealItem>
+                    </div>
                   )}
                 </div>
 
                 {/* Étapes de programme supplémentaires si configurées en base */}
                 {sortedProgram.length > 0 && (
-                  <RevealItem order={5} className="mt-5 pt-4 border-t border-black/15 text-left max-w-[275px] mx-auto space-y-2">
+                  <div
+                    data-reveal=""
+                    style={revealDelay(350)}
+                    className="mt-5 pt-4 border-t border-black/15 text-left max-w-[275px] mx-auto space-y-2"
+                  >
                     {sortedProgram.map((step) => (
                       <div key={step.id} className="flex items-start gap-2.5 text-[12.5px]">
                         <span
@@ -1600,21 +1357,21 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                         </div>
                       </div>
                     ))}
-                  </RevealItem>
+                  </div>
                 )}
-              </RevealGroup>
-            </RevealSection>
+              </div>
+            </section>
 
             {/* ================================================================ */}
             {/* SECTION 4 — CONFIRMATION ET QR CODE                              */}
             {/* ================================================================ */}
-            <RevealSection
-              innerRef={qrSectionRef}
-              previewMode={previewMode}
+            <section
+              ref={qrSectionRef}
+              data-reveal="fade"
               className={`rounded-none ${rx('px-3.5 py-8', 'px-4 sm:px-6 py-9 sm:py-10')} text-center shadow-[0_6px_22px_rgba(0,0,0,0.12)]`}
-              style={panelSurfaceStyle}
+              style={{ ...panelSurfaceStyle, ...revealDelay(0) }}
             >
-              <RevealItem order={0}>
+              <div data-reveal="" style={revealDelay(0)}>
                 <h2
                   className={`${rx('text-[21px]', 'text-[22px] sm:text-[25px]')} font-bold tracking-tight`}
                   style={{
@@ -1626,9 +1383,9 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     ? `TABLE ${invitation.tableName.trim()}`
                     : 'TABLE À attribuer'}
                 </h2>
-              </RevealItem>
+              </div>
 
-              <RevealItem order={1}>
+              <div data-reveal="" style={revealDelay(70)}>
                 <div className="-mt-0.5">
                   <StationeryDivider
                     style={ornamentStyle}
@@ -1636,7 +1393,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     accentColor={tokens.accentGold}
                   />
                 </div>
-              </RevealItem>
+              </div>
 
               <div className="mt-5 grid grid-cols-2 items-stretch">
                 {/* Colonne gauche : Confirmation de présence */}
@@ -1644,17 +1401,18 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                   className={`${rx('pr-2.5', 'pr-3 sm:pr-4')} border-r-[2.5px] flex flex-col justify-between text-center min-w-0`}
                   style={{ borderColor: hexToRgba(tokens.ink, 0.9) }}
                 >
-                  <RevealItem order={2}>
+                  <div data-reveal="" style={revealDelay(130)}>
                     <p
                       className={`${rx('text-[11.5px]', 'text-[12px] sm:text-[13px]')} font-bold tracking-[-0.01em] underline decoration-[1.4px] underline-offset-4 leading-snug`}
                       style={{ fontFamily: 'var(--font-invitation-heading)', color: tokens.ink }}
                     >
                       Veuillez confirmer votre présence s’il vous plaît
                     </p>
-                  </RevealItem>
+                  </div>
 
-                  <RevealItem
-                    order={3}
+                  <div
+                    data-reveal=""
+                    style={revealDelay(200)}
                     className="mt-3 flex-1 flex flex-col justify-end items-center w-full"
                   >
                     <div className="mt-auto pb-1 flex flex-col items-center w-full">
@@ -1669,22 +1427,27 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setConfirmChecked((prev) => !prev);
+                          setConfirmChecked((prev) => {
+                            if (prev) setRsvpBtnConfirmed(false);
+                            return !prev;
+                          });
                           setRsvpFeedback(null);
                         }}
                         className="mt-2 inline-flex min-h-[34px] items-center justify-center gap-2 text-[13.5px] font-medium cursor-pointer"
                         style={{ color: tokens.ink }}
                       >
                         <span
-                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border transition-colors"
+                          className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border transition-colors duration-150"
                           style={{
                             backgroundColor: confirmChecked ? tokens.primaryBtnBg : '#FFFFFF',
                             borderColor: confirmChecked ? tokens.ink : '#5B4A3E',
                           }}
                         >
-                          {confirmChecked && (
-                            <Check className="h-3.5 w-3.5 stroke-[2.8]" style={{ color: tokens.primaryBtnText }} />
-                          )}
+                          <Check
+                            aria-hidden="true"
+                            className={`cayo-check-icon ${confirmChecked ? 'is-checked' : ''} h-3.5 w-3.5 stroke-[2.8]`}
+                            style={{ color: tokens.primaryBtnText }}
+                          />
                         </span>
                         <span>Je confirme</span>
                       </button>
@@ -1693,7 +1456,10 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                         <div className="mt-2.5 w-full max-w-[165px] space-y-1.5 text-left">
                           <select
                             value={attendingCount}
-                            onChange={(e) => setAttendingCount(Number(e.target.value))}
+                            onChange={(e) => {
+                              setAttendingCount(Number(e.target.value));
+                              setRsvpBtnConfirmed(false);
+                            }}
                             aria-label="Nombre de personnes présentes"
                             className="w-full min-h-[32px] rounded-lg border border-black/20 bg-white/90 px-2 text-[11.5px] font-medium text-[#111111]"
                           >
@@ -1713,6 +1479,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                                 value={companionInputs[idx] ?? ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
+                                  setRsvpBtnConfirmed(false);
                                   setCompanionInputs((prev) => {
                                     const next = [...prev];
                                     next[idx] = val;
@@ -1732,31 +1499,34 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       type="button"
                       disabled={savingRsvp}
                       onClick={() => void handleRsvpClick('confirmed')}
-                      className={`mt-3.5 inline-flex min-h-[42px] ${rx('w-full max-w-[136px] px-3 text-[12.5px]', 'w-full max-w-[144px] sm:min-w-[138px] px-4 text-[13.5px]')} items-center justify-center rounded-full py-2 font-bold shadow-sm transition-transform hover:brightness-95 active:scale-[0.98] cursor-pointer disabled:opacity-60`}
+                      className={`cayo-btn-gold mt-3.5 inline-flex min-h-[42px] ${rx('w-full max-w-[136px] px-3 text-[12.5px]', 'w-full max-w-[144px] sm:min-w-[138px] px-4 text-[13.5px]')} items-center justify-center rounded-full py-2 font-bold shadow-sm hover:brightness-95 cursor-pointer disabled:opacity-60`}
                       style={{
                         backgroundColor: tokens.primaryBtnBg,
                         color: tokens.primaryBtnText,
                         fontFamily: 'var(--font-invitation-heading)',
                       }}
                     >
-                      <span>{savingRsvp ? '...' : 'Valider ici'}</span>
+                      <span className={`cayo-btn-label ${rsvpBtnConfirmed ? 'is-feedback-changed' : ''}`}>
+                        {savingRsvp ? '...' : rsvpBtnConfirmed ? 'Validé ✓' : 'Valider ici'}
+                      </span>
                     </button>
-                  </RevealItem>
+                  </div>
                 </div>
 
                 {/* Colonne droite : QR code unique Cayo Nexus + Télécharger */}
                 <div className={`${rx('pl-2.5', 'pl-3 sm:pl-4')} flex flex-col justify-between text-center min-w-0`}>
-                  <RevealItem order={2}>
+                  <div data-reveal="" style={revealDelay(160)}>
                     <p
                       className={`${rx('text-[11.5px]', 'text-[12px] sm:text-[13px]')} font-bold tracking-[-0.01em] underline decoration-[1.4px] underline-offset-4 leading-snug`}
                       style={{ fontFamily: 'var(--font-invitation-heading)', color: tokens.ink }}
                     >
                       Veuillez télécharger votre qrcode et présenter à l’entrée
                     </p>
-                  </RevealItem>
+                  </div>
 
-                  <RevealItem
-                    order={3}
+                  <div
+                    data-reveal=""
+                    style={revealDelay(230)}
                     className="mt-3 flex-1 flex flex-col justify-between items-center w-full"
                   >
                     <div className="my-auto py-0.5 flex flex-col items-center w-full">
@@ -1769,20 +1539,20 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       type="button"
                       onClick={() => void handleDownloadQrPass()}
                       disabled={downloadingQr || previewMode}
-                      className={`mt-3.5 inline-flex min-h-[42px] ${rx('w-full max-w-[136px] px-3 text-[12.5px]', 'w-full max-w-[144px] sm:min-w-[138px] px-4 text-[13.5px]')} items-center justify-center rounded-full py-2 font-bold shadow-sm transition-transform hover:brightness-95 active:scale-[0.98] cursor-pointer disabled:opacity-60`}
+                      className={`cayo-btn-gold mt-3.5 inline-flex min-h-[42px] ${rx('w-full max-w-[136px] px-3 text-[12.5px]', 'w-full max-w-[144px] sm:min-w-[138px] px-4 text-[13.5px]')} items-center justify-center rounded-full py-2 font-bold shadow-sm hover:brightness-95 cursor-pointer disabled:opacity-60`}
                       style={{
                         backgroundColor: tokens.primaryBtnBg,
                         color: tokens.primaryBtnText,
                         fontFamily: 'var(--font-invitation-heading)',
                       }}
                     >
-                      <span>{downloadingQr ? '...' : 'Télécharger'}</span>
+                      <span className="cayo-btn-label">{downloadingQr ? '...' : 'Télécharger'}</span>
                     </button>
-                  </RevealItem>
+                  </div>
                 </div>
               </div>
 
-              <RevealItem order={4}>
+              <div data-reveal="" style={revealDelay(290)}>
                 <div className="mt-3.5 flex flex-wrap items-center justify-center gap-3 text-[11px]">
                   <span className="font-mono tabular-nums" style={{ color: tokens.mutedInk }}>
                     Code : {invitation.shortCode} · {invitation.validatedEntries}/{invitation.maxEntries}{' '}
@@ -1811,35 +1581,35 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     {ev.rsvpNote.trim()}
                   </p>
                 )}
-              </RevealItem>
-            </RevealSection>
+              </div>
+            </section>
 
             {/* ================================================================ */}
             {/* SECTION 5 — BOISSONS (Chargées dynamiquement depuis l'événement) */}
             {/* ================================================================ */}
-            <RevealSection
-              previewMode={previewMode}
+            <section
+              data-reveal="fade"
               className={`rounded-none ${rx('px-3.5 py-8', 'px-4 sm:px-6 py-9 sm:py-10')} shadow-[0_6px_22px_rgba(0,0,0,0.12)]`}
-              style={panelSurfaceStyle}
+              style={{ ...panelSurfaceStyle, ...revealDelay(0) }}
             >
-              <RevealItem order={0}>
+              <div data-reveal="" style={revealDelay(0)}>
                 <TwoGlassesIllustration color={tokens.ink} />
-              </RevealItem>
+              </div>
 
-              <RevealItem order={1}>
+              <div data-reveal="" style={revealDelay(70)}>
                 <StationeryDivider
                   style={ornamentStyle}
                   color={tokens.ink}
                   accentColor={tokens.accentGold}
                 />
-              </RevealItem>
+              </div>
 
               {softDrinks.length === 0 && alcoholDrinks.length === 0 ? (
-                <RevealItem order={2}>
+                <div data-reveal="" style={revealDelay(140)}>
                   <p className="mt-4 text-center text-sm" style={{ color: tokens.mutedInk }}>
                     La carte des boissons sera bientôt disponible.
                   </p>
-                </RevealItem>
+                </div>
               ) : (
                 <>
                   <div className="mt-5 grid grid-cols-2">
@@ -1849,7 +1619,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       style={{ borderColor: hexToRgba(tokens.ink, 0.85) }}
                     >
                       <div>
-                        <RevealItem order={2}>
+                        <div data-reveal="" style={revealDelay(130)}>
                           <h3
                             className={`${rx('text-[13.5px]', 'text-[14px] sm:text-[15px]')} font-bold text-center leading-snug`}
                             style={{ fontFamily: 'var(--font-invitation-heading)', color: tokens.ink }}
@@ -1862,9 +1632,9 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                           >
                             veuillez cochez la boisson de votre choix*
                           </p>
-                        </RevealItem>
+                        </div>
 
-                        <RevealItem order={3} className="mt-3.5 space-y-2">
+                        <div data-reveal="" style={revealDelay(190)} className="mt-3.5 space-y-2">
                           {softDrinks.length === 0 ? (
                             <p className="text-xs text-center opacity-60">—</p>
                           ) : (
@@ -1879,48 +1649,49 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                                   style={{ color: tokens.ink }}
                                 >
                                   <span
-                                    className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[2px] border transition-colors"
+                                    className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[2px] border transition-colors duration-150"
                                     style={{
                                       backgroundColor: checked ? tokens.primaryBtnBg : '#FFFFFF',
                                       borderColor: checked ? tokens.ink : '#5B4A3E',
                                     }}
                                   >
-                                    {checked && (
-                                      <Check
-                                        className="h-3 w-3 stroke-[2.8]"
-                                        style={{ color: tokens.primaryBtnText }}
-                                      />
-                                    )}
+                                    <Check
+                                      aria-hidden="true"
+                                      className={`cayo-check-icon ${checked ? 'is-checked' : ''} h-3 w-3 stroke-[2.8]`}
+                                      style={{ color: tokens.primaryBtnText }}
+                                    />
                                   </span>
                                   <span className="leading-snug">{drink.label}</span>
                                 </button>
                               );
                             })
                           )}
-                        </RevealItem>
+                        </div>
                       </div>
 
-                      <RevealItem order={4} className="flex justify-center pt-1">
+                      <div data-reveal="" style={revealDelay(250)} className="flex justify-center pt-1">
                         <button
                           type="button"
                           disabled={savingRsvp}
                           onClick={() => void handleSendDrinks()}
-                          className="inline-flex min-h-[40px] min-w-[114px] items-center justify-center rounded-full px-6 py-2 text-[13.5px] font-bold shadow-sm transition-transform hover:brightness-95 active:scale-[0.98] cursor-pointer disabled:opacity-60"
+                          className="cayo-btn-gold inline-flex min-h-[40px] min-w-[114px] items-center justify-center rounded-full px-6 py-2 text-[13.5px] font-bold shadow-sm hover:brightness-95 cursor-pointer disabled:opacity-60"
                           style={{
                             backgroundColor: tokens.primaryBtnBg,
                             color: tokens.primaryBtnText,
                             fontFamily: 'var(--font-invitation-heading)',
                           }}
                         >
-                          <span>{savingRsvp ? '...' : 'Envoyer'}</span>
+                          <span className={`cayo-btn-label ${drinksBtnSent ? 'is-feedback-changed' : ''}`}>
+                            {savingRsvp ? '...' : drinksBtnSent ? 'Envoyé ✓' : 'Envoyer'}
+                          </span>
                         </button>
-                      </RevealItem>
+                      </div>
                     </div>
 
                     {/* Colonne Boissons alcoolisées */}
                     <div className={`${rx('pl-2.5', 'pl-3 sm:pl-4')} flex flex-col justify-between gap-5 min-w-0`}>
                       <div>
-                        <RevealItem order={2}>
+                        <div data-reveal="" style={revealDelay(170)}>
                           <h3
                             className={`${rx('text-[13.5px]', 'text-[14px] sm:text-[15px]')} font-bold text-center leading-snug`}
                             style={{ fontFamily: 'var(--font-invitation-heading)', color: tokens.ink }}
@@ -1933,9 +1704,9 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                           >
                             veuillez cochez la boisson de votre choix*
                           </p>
-                        </RevealItem>
+                        </div>
 
-                        <RevealItem order={3} className="mt-3.5 space-y-2">
+                        <div data-reveal="" style={revealDelay(230)} className="mt-3.5 space-y-2">
                           {alcoholDrinks.length === 0 ? (
                             <p className="text-xs text-center opacity-60">—</p>
                           ) : (
@@ -1950,42 +1721,43 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                                   style={{ color: tokens.ink }}
                                 >
                                   <span
-                                    className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[2px] border transition-colors"
+                                    className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[2px] border transition-colors duration-150"
                                     style={{
                                       backgroundColor: checked ? tokens.primaryBtnBg : '#FFFFFF',
                                       borderColor: checked ? tokens.ink : '#5B4A3E',
                                     }}
                                   >
-                                    {checked && (
-                                      <Check
-                                        className="h-3 w-3 stroke-[2.8]"
-                                        style={{ color: tokens.primaryBtnText }}
-                                      />
-                                    )}
+                                    <Check
+                                      aria-hidden="true"
+                                      className={`cayo-check-icon ${checked ? 'is-checked' : ''} h-3 w-3 stroke-[2.8]`}
+                                      style={{ color: tokens.primaryBtnText }}
+                                    />
                                   </span>
                                   <span className="leading-snug">{drink.label}</span>
                                 </button>
                               );
                             })
                           )}
-                        </RevealItem>
+                        </div>
                       </div>
 
-                      <RevealItem order={4} className="flex justify-center pt-1">
+                      <div data-reveal="" style={revealDelay(290)} className="flex justify-center pt-1">
                         <button
                           type="button"
                           disabled={savingRsvp}
                           onClick={() => void handleSendDrinks()}
-                          className="inline-flex min-h-[40px] min-w-[114px] items-center justify-center rounded-full px-6 py-2 text-[13.5px] font-bold shadow-sm transition-transform hover:brightness-95 active:scale-[0.98] cursor-pointer disabled:opacity-60"
+                          className="cayo-btn-gold inline-flex min-h-[40px] min-w-[114px] items-center justify-center rounded-full px-6 py-2 text-[13.5px] font-bold shadow-sm hover:brightness-95 cursor-pointer disabled:opacity-60"
                           style={{
                             backgroundColor: tokens.primaryBtnBg,
                             color: tokens.primaryBtnText,
                             fontFamily: 'var(--font-invitation-heading)',
                           }}
                         >
-                          <span>{savingRsvp ? '...' : 'Envoyer'}</span>
+                          <span className={`cayo-btn-label ${drinksBtnSent ? 'is-feedback-changed' : ''}`}>
+                            {savingRsvp ? '...' : drinksBtnSent ? 'Envoyé ✓' : 'Envoyer'}
+                          </span>
                         </button>
-                      </RevealItem>
+                      </div>
                     </div>
                   </div>
 
@@ -1996,17 +1768,17 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                   )}
                 </>
               )}
-            </RevealSection>
+            </section>
 
             {/* ================================================================ */}
             {/* SECTION 6 — LIVRE D'OR                                           */}
             {/* ================================================================ */}
-            <RevealSection
-              previewMode={previewMode}
+            <section
+              data-reveal="fade"
               className={`rounded-none ${rx('px-5 py-8', 'px-6 sm:px-8 py-9 sm:py-10')} text-center shadow-[0_6px_22px_rgba(0,0,0,0.12)]`}
-              style={panelSurfaceStyle}
+              style={{ ...panelSurfaceStyle, ...revealDelay(0) }}
             >
-              <RevealItem order={0}>
+              <div data-reveal="" style={revealDelay(0)}>
                 <OpenBookIllustration color={tokens.ink} />
 
                 <StationeryDivider
@@ -2014,9 +1786,9 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                   color={tokens.ink}
                   accentColor={tokens.accentGold}
                 />
-              </RevealItem>
+              </div>
 
-              <RevealItem order={1}>
+              <div data-reveal="" style={revealDelay(80)}>
                 <p
                   className={`mt-3 ${rx('text-[13.5px]', 'text-[13.5px] sm:text-[14.5px]')} leading-[1.6] max-w-[350px] mx-auto`}
                   style={{ color: tokens.ink }}
@@ -2031,13 +1803,13 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                   style={{ borderColor: hexToRgba(tokens.ink, 0.78) }}
                   aria-hidden="true"
                 />
-              </RevealItem>
+              </div>
 
               <form
                 onSubmit={(e) => void handleSendGuestbook(e)}
                 className="space-y-2.5 max-w-[350px] mx-auto"
               >
-                <RevealItem order={2} className="space-y-2.5">
+                <div data-reveal="" style={revealDelay(160)} className="space-y-2.5">
                   <div className="flex items-center gap-2 px-1">
                     <span className="text-[11px] font-medium shrink-0" style={{ color: tokens.mutedInk }}>
                       Signé :
@@ -2056,7 +1828,10 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                   <textarea
                     rows={4}
                     value={guestbookMessage}
-                    onChange={(e) => setGuestbookMessage(e.target.value)}
+                    onChange={(e) => {
+                      setGuestbookMessage(e.target.value);
+                      if (guestbookBtnSent) setGuestbookBtnSent(false);
+                    }}
                     placeholder="Enter your message"
                     maxLength={600}
                     className="w-full rounded-[22px] px-5 py-4 text-[14px] resize-y placeholder:text-[#5C4938]/75 focus:outline-none focus:ring-2 focus:ring-black/25"
@@ -2065,40 +1840,44 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                       color: tokens.ink,
                     }}
                   />
-                </RevealItem>
+                </div>
 
-                <RevealItem order={3} className="pt-2 flex flex-col items-center">
+                <div data-reveal="" style={revealDelay(240)} className="pt-2 flex flex-col items-center">
                   <button
                     type="submit"
                     disabled={sendingGuestbook}
-                    className="inline-flex min-h-[42px] min-w-[144px] items-center justify-center gap-2 rounded-full px-7 py-2 text-[14px] font-bold shadow-sm transition-transform hover:brightness-95 active:scale-[0.98] cursor-pointer disabled:opacity-60"
+                    className="cayo-btn-gold inline-flex min-h-[42px] min-w-[144px] items-center justify-center gap-2 rounded-full px-7 py-2 text-[14px] font-bold shadow-sm hover:brightness-95 cursor-pointer disabled:opacity-60"
                     style={{
                       backgroundColor: tokens.primaryBtnBg,
                       color: tokens.primaryBtnText,
                       fontFamily: 'var(--font-invitation-heading)',
                     }}
                   >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>{sendingGuestbook ? 'Envoi...' : 'Envoyer'}</span>
+                    <span className={`cayo-btn-label ${guestbookBtnSent ? 'is-feedback-changed' : ''}`}>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>
+                        {sendingGuestbook ? 'Envoi...' : guestbookBtnSent ? 'Envoyé ✓' : 'Envoyer'}
+                      </span>
+                    </span>
                   </button>
                   {guestbookFeedback && (
                     <p className="mt-2.5 text-xs font-semibold text-center" style={{ color: tokens.ink }}>
                       {guestbookFeedback}
                     </p>
                   )}
-                </RevealItem>
+                </div>
               </form>
-            </RevealSection>
+            </section>
 
             {/* ================================================================ */}
             {/* SECTION 7 — REMERCIEMENTS                                        */}
             {/* ================================================================ */}
-            <RevealSection
-              previewMode={previewMode}
+            <section
+              data-reveal="fade"
               className={`rounded-none ${rx('px-5 py-8', 'px-6 sm:px-8 py-9 sm:py-10')} text-center shadow-[0_6px_22px_rgba(0,0,0,0.12)]`}
-              style={panelSurfaceStyle}
+              style={{ ...panelSurfaceStyle, ...revealDelay(0) }}
             >
-              <RevealItem order={0}>
+              <div data-reveal="" style={revealDelay(0)}>
                 <WrappedGiftIllustration color={tokens.ink} />
 
                 <div className="-mt-1">
@@ -2108,9 +1887,9 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     accentColor={tokens.accentGold}
                   />
                 </div>
-              </RevealItem>
+              </div>
 
-              <RevealItem order={1}>
+              <div data-reveal="" style={revealDelay(90)}>
                 {ev.giftTitle?.trim() && (
                   <p
                     className="mt-2 text-xs font-bold uppercase tracking-[0.15em]"
@@ -2127,27 +1906,27 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                   {ev.giftNote?.trim() ||
                     'Les mariés vous remercient sincèrement pour votre présence et votre soutien en ce jour si spécial. Ils privilégieront les contributions sous forme d’enveloppes.'}
                 </p>
-              </RevealItem>
-            </RevealSection>
+              </div>
+            </section>
 
             {/* ================================================================ */}
             {/* SECTION 8 — MOT DE FIN (Cœur floral Merci + pétale blanc + carte) */}
             {/* ================================================================ */}
-            <RevealSection
-              previewMode={previewMode}
+            <section
+              data-reveal="fade"
               className="relative overflow-hidden rounded-none pt-6 pb-0 text-center shadow-[0_6px_22px_rgba(0,0,0,0.12)]"
-              style={panelSurfaceStyle}
+              style={{ ...panelSurfaceStyle, ...revealDelay(0) }}
             >
-              <RevealItem order={0} className="relative z-20 px-4">
+              <div data-reveal="" style={revealDelay(0)} className="relative z-20 px-4">
                 <FloralHeartMerciIllustration
                   accentGold={tokens.accentGold}
                   inkColor={tokens.ink}
                   compact={isMobileForced}
                 />
-              </RevealItem>
+              </div>
 
               {/* Pétale blanc asymétrique (haut-gauche et bas-droite carrés, haut-droite et bas-gauche arrondis) */}
-              <RevealItem order={1} className="relative z-10 -mt-7">
+              <div data-reveal="" style={revealDelay(110)} className="relative z-10 -mt-7">
                 <div
                   className="relative pt-10 pb-9 px-5"
                   style={{
@@ -2169,7 +1948,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     <EmbossedRoseCornerSvg className="absolute -top-7 -left-8 h-[106px] w-[106px]" />
                     <EmbossedRoseCornerSvg className="absolute -bottom-7 -right-7 h-[106px] w-[106px] rotate-180" />
 
-                    <RevealItem order={2} className="relative z-10 text-[#222222]">
+                    <div data-reveal="" style={revealDelay(210)} className="relative z-10 text-[#222222]">
                       {displayTime && (
                         <p
                           className="text-[19px] sm:text-[20px] font-light tracking-[0.04em] uppercase tabular-nums leading-tight"
@@ -2236,7 +2015,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                           {coverDateDisplay.charAt(0).toUpperCase() + coverDateDisplay.slice(1)}
                         </p>
                       )}
-                    </RevealItem>
+                    </div>
                   </div>
 
                   {ev.closingThanksText?.trim() && (
@@ -2248,12 +2027,12 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                     </p>
                   )}
                 </div>
-              </RevealItem>
-            </RevealSection>
+              </div>
+            </section>
           </div>
 
           {/* Footer discret */}
-          <footer className="mt-4 pb-3 text-center">
+          <footer data-reveal="fade" style={revealDelay(60)} className="mt-4 pb-3 text-center">
             <p className="text-[11px] leading-tight text-white/90 drop-shadow-sm">
               © {currentYear}. Cayo Nexus.
               <br />
