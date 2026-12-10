@@ -60,11 +60,13 @@ export async function handleOgRequest(req: Request, res: Response): Promise<void
             'Content-Type': 'image/jpeg',
             'Content-Length': String(croppedBuffer.byteLength),
             'Cache-Control': 'public, max-age=3600, s-maxage=86400',
+            'Access-Control-Allow-Origin': '*',
+            'Cross-Origin-Resource-Policy': 'cross-origin',
           })
           .end(croppedBuffer);
         return;
       }
-      res.redirect(302, rawCoverUrl);
+      res.redirect(302, resolveDefaultCoverOgUrl(origin, versionParam));
       return;
     }
 

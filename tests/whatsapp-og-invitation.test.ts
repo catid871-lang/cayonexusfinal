@@ -615,22 +615,51 @@ async function testWhatsappLandscapeBannerCropAndImageMode() {
   assert.equal(landscapeMeta.height, 630);
 }
 
-function testDirectWhatsappImageRestorationAndMultiStyleSupport() {
+function testWhatsappBannerRestorationAndMultiStyleSupport() {
   const ogServiceSource = fs.readFileSync(
     path.resolve(process.cwd(), 'server/services/invitationOgService.ts'),
     'utf8',
   );
+  const ogRouteSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'server/routes/og.ts'),
+    'utf8',
+  );
+  const vercelRaw = fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8');
+  const vercelCfg = JSON.parse(vercelRaw) as {
+    functions?: Record<string, { maxDuration?: number; memory?: number }>;
+    rewrites?: Array<{ source: string; destination: string; has?: unknown[] }>;
+  };
+
   assert.equal(
     /^import\s+sharp\s+from\s+['"]sharp['"]/m.test(ogServiceSource),
     false,
     'invitationOgService.ts ne doit pas importer sharp statiquement au niveau module',
   );
   assert.ok(
-    !ogServiceSource.includes('const ogImageUrl =\n      !imageInfo.isDefault && !options?.preserveRawImageUrl'),
-    'og:image doit renvoyer directement URL photo résolue sans proxy cassant',
+    ogServiceSource.includes("import jpegJs from 'jpeg-js'"),
+    'invitationOgService.ts doit conserver le repli pure-JS jpeg-js',
+  );
+  assert.ok(
+    ogServiceSource.includes('!imageInfo.isDefault && !options?.preserveRawImageUrl') &&
+      ogServiceSource.includes('buildWhatsappCroppedOgImageUrl('),
+    'og:image doit utiliser la bannière recadrée 1200x630 (/api/og?mode=image) pour WhatsApp',
+  );
+  assert.ok(
+    !ogRouteSource.includes('res.redirect(302, rawCoverUrl)'),
+    'server/routes/og.ts ne doit jamais rediriger vers la photo portrait brute',
   );
   assert.ok(ogServiceSource.includes('designCfg.storyPhoto'));
   assert.ok(ogServiceSource.includes('designCfg.backgroundImagePath'));
+
+  assert.ok(vercelCfg.functions?.['api/og.ts'], 'Configuration Vercel api/og.ts manquante');
+  assert.ok(
+    vercelCfg.rewrites?.some((r) => r.source === '/api/og/(.*)' && r.destination === '/api/og'),
+    'Rewrite /api/og/(.*) manquante dans vercel.json',
+  );
+  assert.ok(
+    vercelCfg.rewrites?.some((r) => r.source === '/invite/:token' && Boolean(r.has)),
+    'Règle bot /invite/:token manquante dans vercel.json',
+  );
 
   // Vérifie la normalisation d'un bundle RPC Prestige Wedding (storyPhoto + coverOgSignedUrl)
   const prestigeBundle = normalizeRpcInvitationBundle({
@@ -669,7 +698,7 @@ async function main() {
   testFlexibleRpcNormalization();
   testDefaultCoverImageDimensionsAndApiOgRedirect();
   testVercelBotRewriteConfiguration();
-  testDirectWhatsappImageRestorationAndMultiStyleSupport();
+  testWhatsappBannerRestorationAndMultiStyleSupport();
   await testApiOgServerlessRoutingHandlesRewrittenPaths();
   await testWhatsappLandscapeBannerCropAndImageMode();
   console.log('Tous les tests WhatsApp personnalisé + OpenGraph + Vercel ont réussi (9/9).');

@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Request } from 'express';
+import jpegJs from 'jpeg-js';
 import { loadSupabaseServerConfig } from '../config/supabaseServer.ts';
 
 const PUBLIC_TOKEN_RE = /^[a-zA-Z0-9_-]{12,128}$/;
@@ -177,61 +178,183 @@ export function buildWhatsappCroppedOgImageUrl(
 
 const MAX_REMOTE_COVER_BYTES = 12 * 1024 * 1024;
 
-export async function cropCoverImageToWhatsAppBanner(
-  inputBuffer: Buffer,
-): Promise<Buffer> {
-  const { default: sharp } = await import('sharp');
-  const orientedBuffer = await sharp(inputBuffer, { failOn: 'none' })
-    .rotate()
-    .toBuffer();
-  const meta = await sharp(orientedBuffer, { failOn: 'none' }).metadata();
-  const srcWidth = meta.width ?? 0;
-  const srcHeight = meta.height ?? 0;
+function computeLandscapeBannerCropRect(
+  srcWidth: number,
+  srcHeight: number,
+): { left: number; top: number; width: number; height: number } {
+  const aspectRatio = srcWidth / Math.max(1, srcHeight);
+  // Pour les photos verticales ou carrées, on cadre sur le tiers supérieur/central
+  // afin de préserver les visages et les têtes sans jamais couper le haut du portrait.
+  if (aspectRatio < 1.35) {
+    const cropWidth = srcWidth;
+    const cropHeight = Math.min(
+      srcHeight,
+      Math.max(1, Math.round((srcWidth * MIN_WHATSAPP_OG_HEIGHT) / MIN_WHATSAPP_OG_WIDTH)),
+    );
+    const slack = Math.max(0, srcHeight - cropHeight);
+    const topRatio = aspectRatio < 0.72 ? 0.14 : aspectRatio < 1.05 ? 0.15 : 0.22;
+    const cropTop = Math.min(slack, Math.max(0, Math.round(slack * topRatio)));
+    return { left: 0, top: cropTop, width: cropWidth, height: cropHeight };
+  }
 
-  // Pour les photos verticales (portrait), on cible la zone supérieure/centrale
-  // avant l'attention crop afin de préserver les visages et ne jamais couper les têtes.
-  let workingPipeline = sharp(orientedBuffer, { failOn: 'none' });
-  if (srcWidth > 0 && srcHeight > 0) {
-    const aspectRatio = srcWidth / srcHeight;
-    if (aspectRatio < 1.15) {
-      const upperFocusFraction = aspectRatio < 0.7 ? 0.58 : 0.68;
-      const minHeightNeeded = Math.ceil((srcWidth * MIN_WHATSAPP_OG_HEIGHT) / MIN_WHATSAPP_OG_WIDTH);
-      const upperBandHeight = Math.min(
-        srcHeight,
-        Math.max(minHeightNeeded, Math.round(srcHeight * upperFocusFraction)),
+  // Photo déjà paysage : centrage horizontal exact vers le ratio 1200:630
+  const cropHeight = srcHeight;
+  const cropWidth = Math.min(
+    srcWidth,
+    Math.max(1, Math.round((srcHeight * MIN_WHATSAPP_OG_WIDTH) / MIN_WHATSAPP_OG_HEIGHT)),
+  );
+  const cropLeft = Math.max(0, Math.round((srcWidth - cropWidth) / 2));
+  return { left: cropLeft, top: 0, width: cropWidth, height: cropHeight };
+}
+
+function cropJpegBufferPureJs(inputBuffer: Buffer): Buffer {
+  const decoded = jpegJs.decode(inputBuffer, { useTArray: true, formatAsRGBA: true });
+  const srcW = decoded.width;
+  const srcH = decoded.height;
+  if (!srcW || !srcH) {
+    throw new Error('Dimensions JPEG invalides');
+  }
+
+  const crop = computeLandscapeBannerCropRect(srcW, srcH);
+  const dstW = MIN_WHATSAPP_OG_WIDTH;
+  const dstH = MIN_WHATSAPP_OG_HEIGHT;
+  const dstRgba = new Uint8Array(dstW * dstH * 4);
+  const srcData = decoded.data;
+
+  for (let y = 0; y < dstH; y++) {
+    const sy = crop.top + ((y + 0.5) * crop.height) / dstH - 0.5;
+    const y0 = Math.max(0, Math.min(srcH - 1, Math.floor(sy)));
+    const y1 = Math.max(0, Math.min(srcH - 1, y0 + 1));
+    const fy = Math.max(0, Math.min(1, sy - y0));
+
+    for (let x = 0; x < dstW; x++) {
+      const sx = crop.left + ((x + 0.5) * crop.width) / dstW - 0.5;
+      const x0 = Math.max(0, Math.min(srcW - 1, Math.floor(sx)));
+      const x1 = Math.max(0, Math.min(srcW - 1, x0 + 1));
+      const fx = Math.max(0, Math.min(1, sx - x0));
+
+      const i00 = (y0 * srcW + x0) * 4;
+      const i10 = (y0 * srcW + x1) * 4;
+      const i01 = (y1 * srcW + x0) * 4;
+      const i11 = (y1 * srcW + x1) * 4;
+
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+
+      const outIdx = (y * dstW + x) * 4;
+      dstRgba[outIdx] = Math.round(
+        srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11,
       );
-      if (upperBandHeight < srcHeight && upperBandHeight >= 1) {
-        workingPipeline = workingPipeline.extract({
-          left: 0,
-          top: 0,
-          width: srcWidth,
-          height: upperBandHeight,
-        });
-      }
+      dstRgba[outIdx + 1] = Math.round(
+        srcData[i00 + 1] * w00 +
+          srcData[i10 + 1] * w10 +
+          srcData[i01 + 1] * w01 +
+          srcData[i11 + 1] * w11,
+      );
+      dstRgba[outIdx + 2] = Math.round(
+        srcData[i00 + 2] * w00 +
+          srcData[i10 + 2] * w10 +
+          srcData[i01 + 2] * w01 +
+          srcData[i11 + 2] * w11,
+      );
+      dstRgba[outIdx + 3] = 255;
     }
   }
 
-  return workingPipeline
-    .resize({
-      width: MIN_WHATSAPP_OG_WIDTH,
-      height: MIN_WHATSAPP_OG_HEIGHT,
-      fit: 'cover',
-      position: sharp.strategy.attention,
-      withoutEnlargement: false,
-    })
-    .jpeg({
-      quality: 84,
-      mozjpeg: true,
-      progressive: true,
-    })
-    .toBuffer();
+  const encoded = jpegJs.encode({ data: dstRgba, width: dstW, height: dstH }, 84);
+  return Buffer.from(encoded.data);
+}
+
+export async function cropCoverImageToWhatsAppBanner(
+  inputBuffer: Buffer,
+): Promise<Buffer> {
+  try {
+    const { default: sharp } = await import('sharp');
+    const orientedBuffer = await sharp(inputBuffer, { failOn: 'none' })
+      .rotate()
+      .toBuffer();
+    const meta = await sharp(orientedBuffer, { failOn: 'none' }).metadata();
+    const srcWidth = meta.width ?? 0;
+    const srcHeight = meta.height ?? 0;
+
+    if (srcWidth > 0 && srcHeight > 0) {
+      const crop = computeLandscapeBannerCropRect(srcWidth, srcHeight);
+      return await sharp(orientedBuffer, { failOn: 'none' })
+        .extract(crop)
+        .resize(MIN_WHATSAPP_OG_WIDTH, MIN_WHATSAPP_OG_HEIGHT, { fit: 'fill' })
+        .jpeg({
+          quality: 84,
+          mozjpeg: true,
+          progressive: true,
+        })
+        .toBuffer();
+    }
+
+    return await sharp(orientedBuffer, { failOn: 'none' })
+      .resize({
+        width: MIN_WHATSAPP_OG_WIDTH,
+        height: MIN_WHATSAPP_OG_HEIGHT,
+        fit: 'cover',
+        position: 'top',
+        withoutEnlargement: false,
+      })
+      .jpeg({
+        quality: 84,
+        mozjpeg: true,
+        progressive: true,
+      })
+      .toBuffer();
+  } catch {
+    return cropJpegBufferPureJs(inputBuffer);
+  }
+}
+
+function isSafePublicHttpsFetchUrl(rawUrl: string, supabaseBaseUrl?: string): boolean {
+  const cleanUrl = rawUrl.trim();
+  if (isAllowedDirectCoverUrl(rawUrl as unknown, supabaseBaseUrl)) return true;
+  if (!cleanUrl.startsWith('https://') || APP_LOGO_PATH_RE.test(cleanUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host === '::1' ||
+      /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildSupabaseRenderTransformCandidate(sourceUrl: string): string {
+  try {
+    const parsed = new URL(sourceUrl);
+    const marker = '/storage/v1/object/public/';
+    if (!parsed.pathname.includes(marker)) return '';
+    const renderPath = parsed.pathname.replace(marker, '/storage/v1/render/image/public/');
+    const target = new URL(`${parsed.origin}${renderPath}`);
+    target.searchParams.set('width', String(MIN_WHATSAPP_OG_WIDTH));
+    target.searchParams.set('height', String(MIN_WHATSAPP_OG_HEIGHT));
+    target.searchParams.set('resize', 'cover');
+    return target.toString();
+  } catch {
+    return '';
+  }
 }
 
 export async function fetchAndCropCoverImageToBanner(
   sourceUrl: string,
 ): Promise<Buffer | null> {
   const supaConfig = loadSupabaseServerConfig();
-  if (!isAllowedDirectCoverUrl(sourceUrl, supaConfig?.url)) {
+  if (!isSafePublicHttpsFetchUrl(sourceUrl, supaConfig?.url)) {
     return null;
   }
 
@@ -244,27 +367,51 @@ export async function fetchAndCropCoverImageToBanner(
         Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
       },
     });
-    if (!response.ok) return null;
-
-    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-    if (contentType && !contentType.startsWith('image/')) {
-      return null;
+    if (response.ok) {
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+      const declaredLength = Number(response.headers.get('content-length') ?? '0');
+      if (
+        (!contentType || contentType.startsWith('image/')) &&
+        (!Number.isFinite(declaredLength) || declaredLength <= MAX_REMOTE_COVER_BYTES)
+      ) {
+        const arrayBuf = await response.arrayBuffer();
+        if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= MAX_REMOTE_COVER_BYTES) {
+          try {
+            return await cropCoverImageToWhatsAppBanner(Buffer.from(arrayBuf));
+          } catch {
+            // Poursuit vers la transformation Supabase si disponible (ex. PNG sans sharp)
+          }
+        }
+      }
     }
-
-    const declaredLength = Number(response.headers.get('content-length') ?? '0');
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_REMOTE_COVER_BYTES) {
-      return null;
-    }
-
-    const arrayBuf = await response.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_REMOTE_COVER_BYTES) {
-      return null;
-    }
-
-    return await cropCoverImageToWhatsAppBanner(Buffer.from(arrayBuf));
   } catch {
-    return null;
+    // Poursuit vers le repli transformation Supabase ci-dessous
   }
+
+  const supaRenderUrl = buildSupabaseRenderTransformCandidate(sourceUrl);
+  if (supaRenderUrl) {
+    try {
+      const renderRes = await fetch(supaRenderUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(5000),
+        headers: { Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8' },
+      });
+      if (renderRes.ok) {
+        const ct = (renderRes.headers.get('content-type') ?? '').toLowerCase();
+        if (!ct || ct.startsWith('image/')) {
+          const buf = await renderRes.arrayBuffer();
+          if (buf.byteLength > 0 && buf.byteLength <= MAX_REMOTE_COVER_BYTES) {
+            return Buffer.from(buf);
+          }
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }
 
 function sanitizeLegacyCloudinaryOgUrl(rawUrl: unknown): string {
@@ -892,7 +1039,15 @@ export async function buildEventOgMetadataByEventId(
     });
 
     const resolvedSlug = String(ev.public_slug ?? (!isValidPublicTokenFormat(cleanEventId) && !UUID_RE.test(cleanEventId) ? cleanEventId : '')).trim();
-    const ogImageUrl = imageInfo.url;
+    const ogImageUrl =
+      !imageInfo.isDefault && !options?.preserveRawImageUrl
+        ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
+            token: cleanInviteRef || undefined,
+            slug: !cleanInviteRef ? resolvedSlug || undefined : undefined,
+            eventId: resolvedEventId,
+            versionParam: options?.versionParam || coverVersion,
+          })
+        : imageInfo.url;
     const baseTargetUrl =
       cleanInviteRef && isValidPublicTokenFormat(cleanInviteRef)
         ? `${cleanOrigin}/i/${encodeURIComponent(cleanInviteRef)}`
@@ -992,7 +1147,14 @@ export async function buildInvitationOgMetadata(
         origin: cleanOrigin,
       });
       const resolvedSlug = String(ev.public_slug ?? cleanRef).trim();
-      const ogImageUrl = imageInfo.url;
+      const ogImageUrl =
+        !imageInfo.isDefault && !options?.preserveRawImageUrl
+          ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
+              slug: resolvedSlug || cleanRef,
+              eventId: evId,
+              versionParam: options?.versionParam || coverVersion,
+            })
+          : imageInfo.url;
       const targetPath = resolvedSlug
         ? `${cleanOrigin}/invitation/${encodeURIComponent(resolvedSlug)}`
         : `${cleanOrigin}/`;
@@ -1103,7 +1265,14 @@ export async function buildInvitationOgMetadata(
       eventId: String(ev.id ?? eventId),
       origin: cleanOrigin,
     });
-    const ogImageUrl = imageInfo.url;
+    const ogImageUrl =
+      !imageInfo.isDefault && !options?.preserveRawImageUrl
+        ? buildWhatsappCroppedOgImageUrl(cleanOrigin, {
+            token: resolvedToken,
+            eventId: String(ev.id ?? eventId),
+            versionParam: options?.versionParam || coverVersion,
+          })
+        : imageInfo.url;
 
     return {
       title: ogTitle.slice(0, 140),

@@ -38,6 +38,10 @@
   "functions": {
     "api/index.ts": {
       "includeFiles": "dist/index.html"
+    },
+    "api/og.ts": {
+      "maxDuration": 15,
+      "memory": 1024
     }
   },
   "rewrites": [
@@ -88,6 +92,10 @@
     },
     {
       "source": "/api/og",
+      "destination": "/api/og"
+    },
+    {
+      "source": "/api/og/(.*)",
       "destination": "/api/og"
     },
     {
