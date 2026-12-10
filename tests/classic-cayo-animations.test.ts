@@ -56,7 +56,25 @@ function runTests() {
   const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
   assert.ok(indexHtml.includes("document.documentElement.classList.add('js')"));
 
-  console.log('ALL_CLASSIC_CAYO_ANIMATION_TESTS_PASSED (5/5)');
+  // 6. Vérifier le verrou anti-flash de la photo de couverture en arrière-plan pendant le chargement
+  assert.ok(cssSource.includes('.cayo-backdrop-photo-wrap'));
+  assert.ok(cssSource.includes('.is-cayo-intro-started .cayo-backdrop-photo-wrap.is-backdrop-loaded'));
+  assert.ok(cssSource.includes('.cayo-sections-stack'));
+  assert.ok(classicSource.includes('pendingBackgroundSigning'));
+  assert.ok(classicSource.includes('settledMediaBatchKey'));
+  assert.ok(classicSource.includes('cayo-backdrop-photo-wrap'));
+  assert.ok(classicSource.includes('data-cayo-backdrop-img="true"'));
+  assert.ok(classicSource.includes('data-cayo-backdrop-expected'));
+
+  const controllerSource = fs.readFileSync(
+    path.resolve('src/lib/classicCayoAnimations.ts'),
+    'utf8',
+  );
+  assert.ok(controllerSource.includes('is-cayo-intro-started'));
+  assert.ok(controllerSource.includes('[data-cayo-backdrop-img="true"]'));
+  assert.ok(controllerSource.includes('[data-cayo-arch-img="true"]'));
+
+  console.log('ALL_CLASSIC_CAYO_ANIMATION_TESTS_PASSED (6/6)');
 }
 
 runTests();

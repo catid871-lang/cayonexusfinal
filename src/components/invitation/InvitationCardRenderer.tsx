@@ -260,6 +260,21 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
     invitation.guestDisplayName,
   ]);
 
+  const trimmedCoverRef = (ev.coverPhoto ?? '').trim();
+  const parsedCoverRef = parseEventMediaStoragePath(trimmedCoverRef);
+  const trimmedBackgroundRef = (ev.backgroundImagePath ?? '').trim();
+  const parsedBackgroundRef = parseEventMediaStoragePath(trimmedBackgroundRef);
+  const mediaSigningBatchKey = [
+    invitation.eventId,
+    trimmedCoverRef,
+    trimmedBackgroundRef,
+    (ev.storyPhoto ?? '').trim(),
+    ...(ev.galleryPhotos ?? []).map((g) => (g ?? '').trim()),
+  ].join('|');
+  const [settledMediaBatchKey, setSettledMediaBatchKey] = useState<string>('');
+  const [loadedBackdropUrl, setLoadedBackdropUrl] = useState<string>('');
+  const backdropImgRef = useRef<HTMLImageElement | null>(null);
+
   useEffect(() => {
     const candidateRefs = [
       ev.coverPhoto,
@@ -274,7 +289,10 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
         return parseEventMediaStoragePath(r) !== null;
       });
 
-    if (candidateRefs.length === 0) return;
+    if (candidateRefs.length === 0) {
+      setSettledMediaBatchKey(mediaSigningBatchKey);
+      return;
+    }
 
     let cancelled = false;
     void resolveEventMediaDisplayUrls(candidateRefs, { eventId: invitation.eventId })
@@ -283,7 +301,12 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
           setSignedMediaUrls((prev) => ({ ...prev, ...resolved }));
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) {
+          setSettledMediaBatchKey(mediaSigningBatchKey);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -295,6 +318,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
     ev.storyPhoto,
     ev.galleryPhotos,
     resolvedMediaUrls,
+    mediaSigningBatchKey,
   ]);
 
   const resolveDisplaySrc = (
@@ -346,9 +370,37 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
     };
   }, [photos.length, carouselPaused]);
 
+  const pendingBackgroundSigning = Boolean(
+    parsedBackgroundRef &&
+      parsedBackgroundRef.category === 'background' &&
+      !resolvedMediaUrls?.[parsedBackgroundRef.path] &&
+      !signedMediaUrls[parsedBackgroundRef.path] &&
+      settledMediaBatchKey !== mediaSigningBatchKey,
+  );
+  const pendingCoverSigning = Boolean(
+    parsedCoverRef &&
+      parsedCoverRef.category === 'cover' &&
+      !resolvedMediaUrls?.[parsedCoverRef.path] &&
+      !signedMediaUrls[parsedCoverRef.path] &&
+      !isSafeHttpsUrl(ev.coverOgSignedUrl) &&
+      settledMediaBatchKey !== mediaSigningBatchKey,
+  );
+
   const heroPhoto = resolvedCover || rawGallery[0] || null;
   const activePhoto = photos.length > 0 ? photos[photoIdx % photos.length] : null;
-  const backdropPhoto = resolvedBackground || heroPhoto || activePhoto;
+  // Ne jamais afficher la photo de couverture dans le fond pendant que l'image de fond dédiée est en cours de signature
+  const backdropPhoto = resolvedBackground || (pendingBackgroundSigning ? null : heroPhoto || activePhoto);
+  const hasExpectedCover = Boolean(heroPhoto || pendingCoverSigning);
+  const hasExpectedBackdrop = Boolean(backdropPhoto || pendingBackgroundSigning || hasExpectedCover);
+  const isBackdropImgReady = Boolean(backdropPhoto && loadedBackdropUrl === backdropPhoto);
+
+  useEffect(() => {
+    if (!backdropPhoto) return;
+    const img = backdropImgRef.current;
+    if (img && img.complete && img.currentSrc) {
+      setLoadedBackdropUrl(backdropPhoto);
+    }
+  }, [backdropPhoto]);
 
   useEffect(() => {
     if (previewMode || !scopeRef.current) return;
@@ -725,6 +777,8 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
   return (
     <div
       ref={scopeRef}
+      data-cayo-cover-expected={hasExpectedCover ? 'true' : 'false'}
+      data-cayo-backdrop-expected={hasExpectedBackdrop ? 'true' : 'false'}
       className={`cayo-invitation-scope relative min-h-full w-full ${
         previewMode ? '' : 'cayo-motion-enabled overflow-x-clip'
       }`}
@@ -745,12 +799,26 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
         } pointer-events-none z-0 overflow-hidden`}
         aria-hidden="true"
       >
-        {backdropPhoto ? (
-          <>
+        <div
+          className="absolute inset-0 h-full w-full"
+          style={{
+            background: `radial-gradient(circle at 50% 25%, rgba(214,169,84,0.22), transparent 55%), ${tokens.shellBg}`,
+          }}
+        />
+        {backdropPhoto && (
+          <div
+            className={`cayo-backdrop-photo-wrap ${
+              isBackdropImgReady ? 'is-backdrop-loaded' : ''
+            } absolute inset-0 h-full w-full`}
+          >
             <img
+              ref={backdropImgRef}
+              data-cayo-backdrop-img="true"
               src={backdropPhoto}
               alt=""
               referrerPolicy="no-referrer"
+              onLoad={() => setLoadedBackdropUrl(backdropPhoto)}
+              onError={() => setLoadedBackdropUrl(backdropPhoto)}
               className="h-full w-full object-cover object-[50%_20%]"
             />
             <div
@@ -759,14 +827,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
                 background: 'rgba(66, 46, 32, 0.16)',
               }}
             />
-          </>
-        ) : (
-          <div
-            className="h-full w-full"
-            style={{
-              background: `radial-gradient(circle at 50% 25%, rgba(214,169,84,0.22), transparent 55%), ${tokens.shellBg}`,
-            }}
-          />
+          </div>
         )}
       </div>
 
@@ -1035,7 +1096,7 @@ export const InvitationCardRenderer: React.FC<InvitationCardRendererProps> = ({
           </header>
 
           {/* Sections 2 à 8 : panneaux crème/ivoire translucides séparés par des respirations montrant la photo */}
-          <div className="space-y-5">
+          <div className="cayo-sections-stack space-y-5">
             {/* ================================================================ */}
             {/* SECTIONS 2 & 3 UNIFIÉES — PRÉSENTATION INVITÉ & SOIRÉE           */}
             {/* ================================================================ */}

@@ -68,7 +68,6 @@ export function initClassicCayoAnimations(rootEl: HTMLElement): () => void {
   const coverEl = rootEl.querySelector<HTMLElement>('[data-cayo-cover="true"]');
   const archBoxEl = rootEl.querySelector<HTMLElement>('[data-cayo-arch-box="true"]');
   const archSvgEl = rootEl.querySelector<SVGSVGElement>('[data-cayo-arch-svg="true"]');
-  const archImgEl = rootEl.querySelector<HTMLImageElement>('[data-cayo-arch-img="true"]');
 
   // 1. Synchronisation géométrique de l'arche SVG (~6px à l'extérieur)
   const updateArchGeometry = () => {
@@ -94,14 +93,20 @@ export function initClassicCayoAnimations(rootEl: HTMLElement): () => void {
   let introDoneTimer: number | undefined;
   let maxWaitTimer: number | undefined;
   let introStarted = false;
+  const imgWaitCleanups: Array<() => void> = [];
 
   const startIntro = () => {
     if (destroyed || introStarted || !coverEl) return;
     introStarted = true;
+    while (imgWaitCleanups.length > 0) {
+      imgWaitCleanups.pop()?.();
+    }
     if (maxWaitTimer !== undefined) {
       window.clearTimeout(maxWaitTimer);
       maxWaitTimer = undefined;
     }
+
+    rootEl.classList.add('is-cayo-intro-started');
 
     if (prefersReduced || window.scrollY > 36) {
       coverEl.classList.add('is-intro-done');
@@ -117,6 +122,63 @@ export function initClassicCayoAnimations(rootEl: HTMLElement): () => void {
     }, INTRO_DURATION_MS);
   };
 
+  const waitForImageElement = (selector: string, expectedAttr: string): Promise<void> =>
+    new Promise<void>((resolve) => {
+      let resolved = false;
+      let mo: MutationObserver | null = null;
+      let currentImg: HTMLImageElement | null = null;
+
+      const done = () => {
+        if (resolved) return;
+        resolved = true;
+        mo?.disconnect();
+        if (currentImg) {
+          currentImg.removeEventListener('load', done);
+          currentImg.removeEventListener('error', done);
+        }
+        resolve();
+      };
+      imgWaitCleanups.push(done);
+
+      const check = () => {
+        if (destroyed || resolved) {
+          done();
+          return;
+        }
+        const img = rootEl.querySelector<HTMLImageElement>(selector);
+        if (!img) {
+          if (rootEl.getAttribute(expectedAttr) !== 'true') {
+            done();
+          }
+          return;
+        }
+        if (img.complete) {
+          done();
+          return;
+        }
+        if (currentImg !== img) {
+          if (currentImg) {
+            currentImg.removeEventListener('load', done);
+            currentImg.removeEventListener('error', done);
+          }
+          currentImg = img;
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+        }
+      };
+
+      check();
+      if (!resolved && typeof MutationObserver !== 'undefined') {
+        mo = new MutationObserver(() => check());
+        mo.observe(rootEl, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: [expectedAttr, 'src'],
+        });
+      }
+    });
+
   if (coverEl) {
     if (prefersReduced || window.scrollY > 36) {
       startIntro();
@@ -126,25 +188,20 @@ export function initClassicCayoAnimations(rootEl: HTMLElement): () => void {
           ? document.fonts.ready.catch(() => undefined)
           : Promise.resolve();
 
-      const waitCoverImg = new Promise<void>((resolve) => {
-        if (!archImgEl || archImgEl.complete) {
-          resolve();
-          return;
-        }
-        const finish = () => {
-          archImgEl.removeEventListener('load', finish);
-          archImgEl.removeEventListener('error', finish);
-          resolve();
-        };
-        archImgEl.addEventListener('load', finish, { once: true });
-        archImgEl.addEventListener('error', finish, { once: true });
-      });
+      const waitCoverImg = waitForImageElement('[data-cayo-arch-img="true"]', 'data-cayo-cover-expected');
+      const waitBackdropImg = waitForImageElement(
+        '[data-cayo-backdrop-img="true"]',
+        'data-cayo-backdrop-expected',
+      );
 
       const timeoutPromise = new Promise<void>((resolve) => {
         maxWaitTimer = window.setTimeout(resolve, MAX_COVER_WAIT_MS);
       });
 
-      void Promise.race([Promise.all([waitFonts, waitCoverImg]), timeoutPromise]).then(() => {
+      void Promise.race([
+        Promise.all([waitFonts, waitCoverImg, waitBackdropImg]),
+        timeoutPromise,
+      ]).then(() => {
         window.requestAnimationFrame(() => startIntro());
       });
     }
@@ -235,8 +292,13 @@ export function initClassicCayoAnimations(rootEl: HTMLElement): () => void {
 
   return () => {
     destroyed = true;
+    while (imgWaitCleanups.length > 0) {
+      imgWaitCleanups.pop()?.();
+    }
     if (introDoneTimer !== undefined) window.clearTimeout(introDoneTimer);
     if (maxWaitTimer !== undefined) window.clearTimeout(maxWaitTimer);
+    rootEl.classList.remove('is-cayo-intro-started');
+    coverEl?.classList.remove('is-intro-active', 'is-intro-done', 'is-cover-paused');
     resizeObserver?.disconnect();
     coverZoomObserver?.disconnect();
     revealObserver?.disconnect();

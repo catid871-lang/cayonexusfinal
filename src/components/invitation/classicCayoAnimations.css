@@ -140,6 +140,26 @@ html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal].is-settled {
   }
 }
 
+/* Fond fixe + pile de sections masqués pendant la brève attente de chargement pré-intro */
+html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-backdrop-photo-wrap {
+  opacity: 0;
+  transition: opacity 700ms var(--ease-out) 150ms;
+  will-change: opacity;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled.is-cayo-intro-started .cayo-backdrop-photo-wrap.is-backdrop-loaded {
+  opacity: 1;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled:not(.is-cayo-intro-started) .cayo-sections-stack {
+  opacity: 0;
+}
+
+html.js .cayo-invitation-scope.cayo-motion-enabled.is-cayo-intro-started .cayo-sections-stack {
+  opacity: 1;
+  transition: opacity 550ms var(--ease-out) 250ms;
+}
+
 /* États initiaux cachés uniquement quand JS actif et intro non terminée */
 html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-veil,
 html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover:not(.is-intro-active):not(.is-intro-done) .cayo-cover-title,
@@ -323,6 +343,8 @@ html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-cover.is-cover-paused .
 /* -------------------------------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {
+  html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-backdrop-photo-wrap.is-backdrop-loaded,
+  html.js .cayo-invitation-scope.cayo-motion-enabled .cayo-sections-stack,
   html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal],
   html.js .cayo-invitation-scope.cayo-motion-enabled [data-reveal='fade'] {
     opacity: 1 !important;
